@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
@@ -30,8 +31,12 @@ import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,14 +57,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.minehost.bedrock.core.model.HostingSnapshot
 import com.minehost.bedrock.core.server.FileEntryInfo
 import com.minehost.bedrock.core.server.PlayerAdminLists
+import com.minehost.bedrock.ui.components.CompactButton
+import com.minehost.bedrock.ui.components.CompactOutlinedButton
 import com.minehost.bedrock.ui.components.SectionCard
+import com.minehost.bedrock.ui.components.copyToClipboard
 import com.minehost.bedrock.ui.components.formatBytes
 import com.minehost.bedrock.ui.theme.AmberWarn
 import com.minehost.bedrock.ui.theme.CrimsonError
@@ -108,6 +118,8 @@ fun FileManagerScreen(
                     text = "/${currentPath}",
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 Row {
@@ -153,17 +165,26 @@ fun FileManagerScreen(
                         )
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(entry.name, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            Text(
+                                entry.name,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                             Text(
                                 if (entry.isDirectory) "Pasta" else formatBytes(entry.sizeBytes),
-                                style = MaterialTheme.typography.labelSmall
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1
                             )
                         }
                         if (!entry.isDirectory) {
-                            TextButton(onClick = {
+                            IconButton(onClick = {
                                 exportRelPath = entry.relativePath
                                 exportLauncher.launch(entry.name)
-                            }) { Text("Exportar") }
+                            }) {
+                                Icon(Icons.Default.Share, "Exportar")
+                            }
                         }
                         IconButton(onClick = { renameTarget = entry }) {
                             Icon(Icons.Default.DriveFileRenameOutline, "Renomear")
@@ -198,7 +219,7 @@ fun FileManagerScreen(
     editingPath?.let { path ->
         AlertDialog(
             onDismissRequest = { editingPath = null },
-            title = { Text(path, fontFamily = FontFamily.Monospace, fontSize = 14.sp) },
+            title = { Text(path, fontFamily = FontFamily.Monospace, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) },
             text = {
                 OutlinedTextField(
                     value = editingText,
@@ -247,8 +268,10 @@ fun ConsoleScreen(
     lobbyLogs: List<String>,
     proxyLogs: List<String>,
     tunnelLogs: List<String>,
-    onSendCommand: (String, String) -> Unit
+    onSendCommand: (String, String) -> Unit,
+    onClearLogs: (String) -> Unit
 ) {
+    val context = LocalContext.current
     var tabIdx by remember { mutableIntStateOf(0) }
     val tabs = listOf("Principal" to "main", "Lobby" to "lobby", "Proxy" to "proxy", "Túnel" to "tunnel")
     val activeLogs = when (tabIdx) {
@@ -260,6 +283,23 @@ fun ConsoleScreen(
     var cmdInput by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
+    val diagnosticTip = remember(activeLogs) {
+        val joined = activeLogs.takeLast(80).joinToString("\n").lowercase()
+        when {
+            joined.contains("x509") || joined.contains("xbox live auth") ->
+                "Sugestão Aternos: Falha na autenticação Xbox Live (certificado/internet). Você pode desativar 'Exigir Conta Xbox Live' em Servidor -> Configurações para jogar na rede local/LAN."
+            joined.contains("address already in use") || joined.contains("bind") ->
+                "Sugestão: Uma porta já estava em uso temporariamente. Toque em 'Desligar Tudo' na tela Início e ligue novamente."
+            joined.contains("outdated") || joined.contains("protocol") && joined.contains("error") ->
+                "Sugestão: Versão diferente do cliente. Vá em Servidor -> Trocar Versão e selecione a mesma versão do seu Minecraft."
+            joined.contains("invalid resource pack") ->
+                "Sugestão: Um addon/textura importado está corrompido ou incompleto. Verifique na aba Addons."
+            joined.contains("cgnat") ->
+                "Sugestão: Operadora em CGNAT detectado. Configure um túnel FRP na aba Rede para amigos de outra internet."
+            else -> null
+        }
+    }
+
     LaunchedEffect(activeLogs.size, tabIdx) {
         if (activeLogs.isNotEmpty()) {
             listState.scrollToItem(activeLogs.lastIndex)
@@ -269,17 +309,50 @@ fun ConsoleScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         TabRow(selectedTabIndex = tabIdx) {
             tabs.forEachIndexed { idx, (label, _) ->
-                Tab(selected = tabIdx == idx, onClick = { tabIdx = idx }, text = { Text(label) })
+                Tab(
+                    selected = tabIdx == idx,
+                    onClick = { tabIdx = idx },
+                    text = { Text(label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                )
             }
         }
 
-        if (tabIdx == 0) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+        if (diagnosticTip != null) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF451A03)),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
+                Text(
+                    text = diagnosticTip,
+                    color = Color(0xFFFDE68A),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (tabIdx == 0) {
                 listOf("list", "save-all", "time set day", "weather clear", "help").forEach { quick ->
-                    OutlinedButton(onClick = { onSendCommand("main", quick) }) { Text(quick) }
+                    CompactOutlinedButton(onClick = { onSendCommand("main", quick) }) {
+                        Text(quick, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+            CompactOutlinedButton(onClick = {
+                copyToClipboard(context, "Log MineHost", activeLogs.joinToString("\n"))
+            }) {
+                Icon(Icons.Default.ContentCopy, null, modifier = Modifier.width(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Copiar Log", maxLines = 1, softWrap = false)
+            }
+            if (tabIdx <= 2) {
+                CompactOutlinedButton(onClick = { onClearLogs(tabs[tabIdx].second) }) {
+                    Text("Limpar", maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -298,7 +371,7 @@ fun ConsoleScreen(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
                     color = when {
-                        line.contains("ERROR", true) || line.contains("FATAL", true) -> CrimsonError
+                        line.contains("ERROR", true) || line.contains("[ERRO]", true) || line.contains("FATAL", true) -> CrimsonError
                         line.contains("READY", true) || line.contains("JOIN", true) -> EmeraldPrimary
                         else -> Color(0xFFD1D5DB)
                     }
@@ -332,11 +405,13 @@ fun ConsoleScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlayersScreen(
     snapshot: HostingSnapshot,
     lists: PlayerAdminLists,
-    onPlayerAction: (String, String, String) -> Unit
+    onPlayerAction: (String, String, String) -> Unit,
+    onSendServerCommand: (String) -> Unit
 ) {
     var nameInput by remember { mutableStateOf("") }
     var reasonInput by remember { mutableStateOf("") }
@@ -351,6 +426,26 @@ fun PlayersScreen(
         SectionCard(title = "Conectados Agora") {
             Text("Servidor Principal (${snapshot.mainPlayers.size}): ${if (snapshot.mainPlayers.isEmpty()) "nenhum" else snapshot.mainPlayers.joinToString(", ")}")
             Text("Lobby de Espera (${snapshot.lobbyPlayers.size}): ${if (snapshot.lobbyPlayers.isEmpty()) "nenhum" else snapshot.lobbyPlayers.joinToString(", ")}")
+            snapshot.mainPlayers.forEach { playerName ->
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(playerName, fontWeight = FontWeight.Bold, color = EmeraldPrimary)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CompactOutlinedButton(onClick = { onPlayerAction("op", playerName, "") }) { Text("OP", maxLines = 1, softWrap = false) }
+                        CompactOutlinedButton(onClick = { onSendServerCommand("gamemode creative $playerName") }) { Text("Criativo", maxLines = 1, softWrap = false) }
+                        CompactOutlinedButton(onClick = { onSendServerCommand("gamemode survival $playerName") }) { Text("Survival", maxLines = 1, softWrap = false) }
+                        CompactOutlinedButton(onClick = { onSendServerCommand("tp $playerName 0 70 0") }) { Text("Spawn", maxLines = 1, softWrap = false) }
+                        CompactOutlinedButton(onClick = { onPlayerAction("kick", playerName, reasonInput) }) {
+                            Text("Expulsar", color = CrimsonError, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
         }
 
         SectionCard(title = "Ações Administrativas") {
@@ -369,30 +464,31 @@ fun PlayersScreen(
                 singleLine = true
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { if (nameInput.isNotBlank()) onPlayerAction("op", nameInput, "") }, modifier = Modifier.weight(1f)) {
-                    Text("Dar OP")
+                CompactButton(onClick = { if (nameInput.isNotBlank()) onPlayerAction("op", nameInput, "") }, modifier = Modifier.weight(1f)) {
+                    Text("Dar OP", maxLines = 1, softWrap = false)
                 }
-                OutlinedButton(onClick = { if (nameInput.isNotBlank()) onPlayerAction("wl_add", nameInput, "") }, modifier = Modifier.weight(1f)) {
-                    Text("+ Whitelist")
+                CompactOutlinedButton(onClick = { if (nameInput.isNotBlank()) onPlayerAction("wl_add", nameInput, "") }, modifier = Modifier.weight(1f)) {
+                    Text("+ Whitelist", maxLines = 1, softWrap = false)
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { if (nameInput.isNotBlank()) onPlayerAction("kick", nameInput, reasonInput) }, modifier = Modifier.weight(1f)) {
-                    Text("Expulsar")
+                CompactOutlinedButton(onClick = { if (nameInput.isNotBlank()) onPlayerAction("kick", nameInput, reasonInput) }, modifier = Modifier.weight(1f)) {
+                    Text("Expulsar", maxLines = 1, softWrap = false)
                 }
-                Button(
+                CompactButton(
                     onClick = { if (nameInput.isNotBlank()) onPlayerAction("ban", nameInput, reasonInput) },
                     modifier = Modifier.weight(1f),
-                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = CrimsonError)
-                ) { Text("Banir") }
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonError)
+                ) { Text("Banir", maxLines = 1, softWrap = false) }
             }
         }
 
         SectionCard(title = "Operadores (OPs): ${lists.ops.size}") {
             lists.ops.forEach { op ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(op)
-                    TextButton(onClick = { onPlayerAction("deop", op, "") }) { Text("Remover OP", color = CrimsonError) }
+                    Text(op, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(onClick = { onPlayerAction("deop", op, "") }) { Text("Remover OP", color = CrimsonError, maxLines = 1, softWrap = false) }
                 }
             }
         }
@@ -400,8 +496,9 @@ fun PlayersScreen(
         SectionCard(title = "Whitelist: ${lists.whitelist.size}") {
             lists.whitelist.forEach { w ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(w)
-                    TextButton(onClick = { onPlayerAction("wl_remove", w, "") }) { Text("Remover") }
+                    Text(w, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(onClick = { onPlayerAction("wl_remove", w, "") }) { Text("Remover", maxLines = 1, softWrap = false) }
                 }
             }
         }
@@ -409,8 +506,9 @@ fun PlayersScreen(
         SectionCard(title = "Banidos: ${lists.bans.size}") {
             lists.bans.forEach { b ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("${b.name} (${b.reason})")
-                    TextButton(onClick = { onPlayerAction("pardon", b.name, "") }) { Text("Desbanir") }
+                    Text("${b.name} (${b.reason})", modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(onClick = { onPlayerAction("pardon", b.name, "") }) { Text("Desbanir", maxLines = 1, softWrap = false) }
                 }
             }
         }

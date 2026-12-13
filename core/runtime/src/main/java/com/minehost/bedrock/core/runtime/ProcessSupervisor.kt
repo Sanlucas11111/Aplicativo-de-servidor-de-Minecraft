@@ -18,6 +18,8 @@ import java.io.BufferedWriter
 import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.util.concurrent.TimeUnit
 
 @Serializable
@@ -78,19 +80,20 @@ class ManagedProcess(
             put("HOME", workDir.absolutePath)
             put("MINEHOST_MAX_RAM_MB", maxRamMb.toString())
             put("MINEHOST_DNS", resolveActiveDnsList())
+            put("MINEHOST_LOCAL_IPS", resolveLocalIpv4List())
             put("GOGC", "75")
         }
 
         val proc = pb.start()
         process = proc
-        stdinWriter = BufferedWriter(OutputStreamWriter(proc.outputStream))
+        stdinWriter = BufferedWriter(OutputStreamWriter(proc.outputStream, Charsets.UTF_8))
         _isRunning.value = true
         appendLog("[minehost] Iniciado processo $role (${binary.name} ${args.joinToString(" ")})")
         logger.info(role, "Process started: ${cmd.joinToString(" ")}")
 
         readerJob = scope.launch(Dispatchers.IO) {
             try {
-                BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8)).use { reader ->
                     while (true) {
                         val line = reader.readLine() ?: break
                         if (line.startsWith("[MINEHOST_METRICS] ")) {
@@ -99,7 +102,7 @@ class ManagedProcess(
                                 .onSuccess { _metrics.value = it }
                         } else {
                             appendLog(line)
-                            logFile?.let { f -> runCatching { f.appendText("$line\n") } }
+                            logFile?.let { f -> runCatching { f.appendText("$line\n", Charsets.UTF_8) } }
                         }
                         onLine(line)
                     }
@@ -171,5 +174,24 @@ class ManagedProcess(
         } else {
             "1.1.1.1,8.8.8.8"
         }
+    }
+
+    private fun resolveLocalIpv4List(): String {
+        val ips = mutableListOf("127.0.0.1")
+        runCatching {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
+            while (ifaces.hasMoreElements()) {
+                val nif = ifaces.nextElement()
+                if (!nif.isUp || nif.isLoopback) continue
+                val addrs = nif.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        addr.hostAddress?.let { ips += it }
+                    }
+                }
+            }
+        }
+        return ips.distinct().joinToString(",")
     }
 }

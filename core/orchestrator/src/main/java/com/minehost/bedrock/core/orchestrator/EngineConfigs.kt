@@ -6,20 +6,23 @@ import kotlinx.serialization.Serializable
 data class ProxyWireConfig(
     val listen_host: String = "0.0.0.0",
     val external_port: Int = 19132,
-    val lobby_addr: String = "127.0.0.1:19133",
-    val main_addr: String = "127.0.0.1:19134",
+    val lobby_addr: String = "127.0.0.1:29133",
+    val main_addr: String = "127.0.0.1:29134",
     val control_addr: String = "127.0.0.1:28990",
     val orchestrator_wake_url: String = "http://127.0.0.1:28991/api/v1/wake",
     val ipc_token: String,
     val initial_target: String = "lobby",
     val wake_on_ping: Boolean = false,
+    val enable_tcp: Boolean = false,
+    val advertised_protocol: Int = 2259,
+    val advertised_version: String = "1.26.70",
     val max_ram_mb: Int = 28
 )
 
 @Serializable
 data class LobbyWireConfig(
     val server_name: String,
-    val listen_addr: String = "127.0.0.1:19133",
+    val listen_addr: String = "127.0.0.1:29133",
     val nethernet_addr: String = "",
     val identity_key_path: String = "",
     val control_addr: String = "127.0.0.1:28992",
@@ -33,7 +36,8 @@ data class LobbyWireConfig(
     val initial_bossbar_text: String,
     val show_bossbar: Boolean = true,
     val waiting_messages: List<String>,
-    val max_ram_mb: Int = 44
+    val max_ram_mb: Int = 44,
+    val minecraft_version: String = "1.26.70"
 )
 
 @Serializable
@@ -50,7 +54,7 @@ data class GamerulesWire(
 @Serializable
 data class ServerWireConfig(
     val server_name: String,
-    val listen_addr: String = "127.0.0.1:19134",
+    val listen_addr: String = "127.0.0.1:29134",
     val nethernet_addr: String = "",
     val identity_key_path: String = "",
     val control_addr: String = "127.0.0.1:28993",
@@ -71,5 +75,6 @@ data class ServerWireConfig(
     val generate_structures: Boolean = true,
     val resources_required: Boolean = false,
     val gamerules: GamerulesWire,
-    val max_ram_mb: Int = 384
+    val max_ram_mb: Int = 384,
+    val minecraft_version: String = "1.26.70"
 )

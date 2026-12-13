@@ -170,13 +170,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _toastMessage.value = msg
     }
 
+    private suspend fun persistProfileInternal(profile: ServerProfile): ServerProfile {
+        val updated = profile.copy(updatedAtMs = System.currentTimeMillis())
+        dao.upsert(ProfileMapper.toEntity(updated))
+        prefs.saveActiveServerId(updated.id)
+        _activeProfile.value = updated
+        app.orchestrator.updateActiveSettings(updated, lobbyConfig.value, automationPolicy.value, pluginsConfig.value)
+        return updated
+    }
+
     fun saveProfile(profile: ServerProfile) {
         viewModelScope.launch {
-            val updated = profile.copy(updatedAtMs = System.currentTimeMillis())
-            dao.upsert(ProfileMapper.toEntity(updated))
-            prefs.saveActiveServerId(updated.id)
-            _activeProfile.value = updated
-            app.orchestrator.updateActiveSettings(updated, lobbyConfig.value, automationPolicy.value, pluginsConfig.value)
+            val prev = _activeProfile.value
+            val updated = persistProfileInternal(profile)
+            if (snapshot.value.hostingActive &&
+                (prev.externalPort != updated.externalPort ||
+                    prev.minecraftVersion != updated.minecraftVersion ||
+                    prev.transportMode != updated.transportMode)
+            ) {
+                app.orchestrator.restartProxyOnPortChange(updated)
+            }
             showMsg("Configurações do servidor salvas.")
         }
     }
@@ -187,13 +200,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val created = buildRecommendedProfileForDevice().copy(
                 id = id,
                 name = name.ifBlank { "Novo Servidor" },
-                externalPort = NetworkUtils.findNextFreePort(19132)
+                externalPort = 19132,
+                fixedPortLocked = true
             )
-            dao.upsert(ProfileMapper.toEntity(created))
-            prefs.saveActiveServerId(created.id)
-            _activeProfile.value = created
-            app.orchestrator.updateActiveSettings(created, lobbyConfig.value, automationPolicy.value, pluginsConfig.value)
-            showMsg("Servidor '${created.name}' criado e selecionado.")
+            persistProfileInternal(created)
+            showMsg("Servidor '${created.name}' criado com porta fixa 19132.")
         }
     }
 
@@ -299,22 +310,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun clearLogs(tab: String) {
+        when (tab) {
+            "main" -> app.orchestrator.mainProcess.clearLogs()
+            "lobby" -> app.orchestrator.lobbyProcess.clearLogs()
+            "proxy" -> app.orchestrator.proxyProcess.clearLogs()
+        }
+    }
+
     // Worlds
-    fun createWorld(name: String, seed: String) {
+    fun createWorld(draftProfile: ServerProfile, newWorldName: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            val w = app.worldManager.createWorld(name, name)
-            val updated = _activeProfile.value.copy(activeWorldFolder = w.folderName, seed = seed.ifBlank { _activeProfile.value.seed })
-            saveProfile(updated)
+            val w = app.worldManager.createWorld(newWorldName, newWorldName)
+            val updated = persistProfileInternal(draftProfile.copy(activeWorldFolder = w.folderName))
+            val initRes = app.orchestrator.initializeWorldOnDisk(updated, w.folderName)
             _worlds.value = app.worldManager.listWorlds(updated.activeWorldFolder)
-            showMsg("Mundo '${w.displayName}' criado e ativado.")
+            if (initRes.isFailure) {
+                showMsg("Pasta '${w.displayName}' criada (${initRes.exceptionOrNull()?.message}).")
+            } else {
+                showMsg("Mundo '${w.displayName}' criado e pronto para jogar!")
+            }
+            if (snapshot.value.mainState == ProcessState.ONLINE) {
+                app.orchestrator.restartMainServer()
+            }
         }
     }
 
     fun activateWorld(folderName: String) {
-        val updated = _activeProfile.value.copy(activeWorldFolder = folderName)
-        saveProfile(updated)
         viewModelScope.launch(Dispatchers.IO) {
-            _worlds.value = app.worldManager.listWorlds(folderName)
+            val updated = persistProfileInternal(_activeProfile.value.copy(activeWorldFolder = folderName))
+            _worlds.value = app.worldManager.listWorlds(updated.activeWorldFolder)
+            if (snapshot.value.mainState == ProcessState.ONLINE) {
+                app.orchestrator.restartMainServer()
+            }
+            showMsg("Mundo '${updated.activeWorldFolder}' ativado.")
         }
     }
 

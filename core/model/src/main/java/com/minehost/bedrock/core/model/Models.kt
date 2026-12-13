@@ -48,6 +48,31 @@ enum class DifficultyOption(val wireValue: String, val displayName: String) {
 }
 
 @Serializable
+enum class BedrockVersionOption(
+    val wireValue: String,
+    val displayName: String,
+    val protocolId: Int,
+    val advertisedVersion: String
+) {
+    V1_26_70("1.26.70", "1.26.70 (Mais recente • Nativo)", 2259, "1.26.70"),
+    AUTO_1_26("auto_1_26", "Multi-Versão 1.26.x (1.26.0 até 1.26.70)", 2259, "1.26.70"),
+    AUTO_ALL("auto_all", "Multi-Versão Completo (1.21.40 até 1.26.70)", 2259, "1.26.70"),
+    V1_26_60("1.26.60", "1.26.60", 2225, "1.26.60"),
+    V1_26_50("1.26.50", "1.26.50 – 1.26.52", 2193, "1.26.50"),
+    V1_26_45("1.26.45", "1.26.45", 2169, "1.26.45"),
+    V1_26_40("1.26.40", "1.26.40 – 1.26.44", 2168, "1.26.40"),
+    V1_26_30("1.26.30", "1.26.30 – 1.26.36", 1001, "1.26.30"),
+    V1_26_20("1.26.20", "1.26.20 – 1.26.23", 975, "1.26.20"),
+    V1_26_10("1.26.10", "1.26.10 – 1.26.14", 944, "1.26.10"),
+    V1_26_0("1.26.0", "1.26.0 – 1.26.3", 924, "1.26.0"),
+    V1_21_130("1.21.130", "1.21.130 – 1.21.132", 898, "1.21.130"),
+    V1_21_110("1.21.110", "1.21.110 – 1.21.114", 844, "1.21.110"),
+    V1_21_100("1.21.100", "1.21.100 – 1.21.102", 827, "1.21.100"),
+    V1_21_50("1.21.50", "1.21.50 – 1.21.51", 766, "1.21.50"),
+    V1_21_40("1.21.40", "1.21.40 – 1.21.44 (Mais antiga)", 748, "1.21.40")
+}
+
+@Serializable
 data class GamerulesConfig(
     val pvp: Boolean = true,
     val keepInventory: Boolean = true,
@@ -62,10 +87,12 @@ data class GamerulesConfig(
 data class ServerProfile(
     val id: String = "default-bedrock",
     val name: String = "Mundo dos Amigos",
-    val motd: String = "§aMineHost Bedrock §7- §fLG K40S",
+    val motd: String = "MineHost Bedrock - Amigos",
     val externalPort: Int = 19132,
-    val lobbyPort: Int = 19133,
-    val mainPort: Int = 19134,
+    val fixedPortLocked: Boolean = true,
+    val lobbyPort: Int = 29133,
+    val mainPort: Int = 29134,
+    val minecraftVersion: BedrockVersionOption = BedrockVersionOption.V1_26_70,
     val transportMode: TransportMode = TransportMode.RAKNET,
     val ramLimitMb: Int = 384,
     val maxPlayers: Int = 6,
@@ -86,19 +113,19 @@ data class ServerProfile(
 @Serializable
 data class LobbyConfig(
     val enabled: Boolean = true,
-    val serverName: String = "§eMineHost Lobby §7(Aguardando Mundo)",
-    val welcomeTitle: String = "§aBem-vindo ao servidor!",
-    val welcomeSubtitle: String = "§ePreparando o mundo principal...",
-    val initialBossBarText: String = "§eAguardando inicialização do mundo...",
+    val serverName: String = "MineHost Lobby (Aguardando Mundo)",
+    val welcomeTitle: String = "Bem-vindo ao servidor!",
+    val welcomeSubtitle: String = "Preparando o mundo principal...",
+    val initialBossBarText: String = "Aguardando inicialização do mundo...",
     val showBossBar: Boolean = true,
     val returnPlayersOnStop: Boolean = true,
     val waitingMessages: List<String> = listOf(
-        "§aBem-vindo ao servidor!",
-        "§eNosso servidor principal está desligado no momento.",
-        "§fEstamos iniciando o mundo. Aguarde alguns instantes...",
-        "§7Preparando o ambiente...",
-        "§7Carregando o mundo...",
-        "§aQuase tudo pronto! Aguarde."
+        "Bem-vindo ao servidor!",
+        "Nosso servidor principal está desligado no momento.",
+        "Estamos iniciando o mundo. Aguarde alguns instantes...",
+        "Preparando o ambiente...",
+        "Carregando o mundo...",
+        "Quase tudo pronto! Aguarde."
     )
 )
 
@@ -111,7 +138,8 @@ data class AutomationPolicy(
     val requireChargerForAutoWake: Boolean = false,
     val scheduledRestartMinutes: Int = 0,
     val thermalPauseCelsius: Float = 45.0f,
-    val autoRestartOnCrash: Boolean = true
+    val autoRestartOnCrash: Boolean = true,
+    val autoBackupOnStop: Boolean = true
 )
 
 @Serializable
@@ -159,10 +187,10 @@ data class NativePluginsConfig(
     val spawnProtectRadius: Int = 12,
     val autoBroadcaster: Boolean = false,
     val broadcastMessages: List<String> = listOf(
-        "§a[MineHost] §fUse !sethome, !home, !spawn e !tpa <amigo> no chat!"
+        "[MineHost] Use !sethome, !home, !spawn e !tpa <amigo> no chat!"
     ),
     val welcomeMotd: Boolean = true,
-    val welcomeMessage: String = "§aBem-vindo ao mundo! §7Digite §e!ajuda §7para comandos de amigos."
+    val welcomeMessage: String = "Bem-vindo ao mundo! Digite !ajuda para comandos de amigos."
 )
 
 @Serializable

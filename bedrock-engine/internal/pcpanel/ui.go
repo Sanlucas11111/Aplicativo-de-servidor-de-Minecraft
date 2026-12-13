@@ -1,0 +1,419 @@
+package pcpanel
+
+const panelHTML = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MineHost Bedrock — Painel Local no PC</title>
+<style>
+  :root {
+    --bg: #0b1116; --card: #121b23; --border: #1e2d3b;
+    --emerald: #10b981; --sky: #38bdf8; --amber: #f59e0b; --red: #ef4444;
+    --text: #f1f5f9; --muted: #94a3b8;
+  }
+  * { box-sizing: border-box; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+  body { margin: 0; background: var(--bg); color: var(--text); padding: 18px; }
+  .wrap { max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+  header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; background: var(--card); border: 1px solid var(--border); padding: 16px 20px; border-radius: 14px; }
+  h1 { margin: 0; font-size: 20px; }
+  .sub { font-size: 13px; color: var(--muted); margin-top: 4px; }
+  .pills { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill { padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 700; background: rgba(148,163,184,0.14); color: var(--muted); }
+  .pill.ONLINE { background: rgba(16,185,129,0.18); color: var(--emerald); }
+  .pill.STARTING { background: rgba(245,158,11,0.18); color: var(--amber); }
+  .pill.ERROR { background: rgba(239,68,68,0.18); color: var(--red); }
+  .tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+  .tab { background: var(--card); color: var(--muted); border: 1px solid var(--border); padding: 9px 16px; border-radius: 10px; cursor: pointer; font-weight: 600; }
+  .tab.active { background: var(--emerald); color: #052e16; border-color: var(--emerald); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 16px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  .card h2 { margin: 0; font-size: 16px; }
+  label { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+  input, select, textarea { background: #0d141a; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; font-size: 14px; width: 100%; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button { border: none; border-radius: 9px; padding: 10px 14px; font-weight: 700; cursor: pointer; font-size: 13px; background: var(--emerald); color: #052e16; }
+  button.sec { background: #1e293b; color: var(--text); border: 1px solid var(--border); }
+  button.red { background: var(--red); color: #fff; }
+  button.sky { background: var(--sky); color: #082f49; }
+  .mono { font-family: Consolas, 'Cascadia Mono', monospace; background: #070b0f; padding: 10px; border-radius: 10px; font-size: 12px; white-space: pre-wrap; max-height: 360px; overflow-y: auto; border: 1px solid var(--border); }
+  .diag { background: rgba(245,158,11,0.12); border: 1px solid var(--amber); color: #fde68a; padding: 10px 12px; border-radius: 10px; font-size: 13px; }
+  .errbox { background: rgba(239,68,68,0.14); border: 1px solid var(--red); color: #fecaca; padding: 10px 12px; border-radius: 10px; font-size: 13px; }
+  .world-item { border: 1px solid var(--border); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 8px; background: #0e161d; }
+  .hide { display: none !important; }
+  code { background: #070b0f; padding: 2px 6px; border-radius: 5px; font-family: Consolas, monospace; color: var(--sky); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>MineHost Bedrock — Painel Local no PC (Windows)</h1>
+      <div class="sub">Crie mundos, teste conexões, escolha a versão do Minecraft e exporte em <code>.mcworld</code> para o LG K40S.</div>
+    </div>
+    <div class="pills">
+      <span id="pMain" class="pill">Principal: STOPPED</span>
+      <span id="pLobby" class="pill">Lobby: STOPPED</span>
+      <span id="pProxy" class="pill">Proxy: STOPPED</span>
+    </div>
+  </header>
+
+  <div id="errBanner" class="errbox hide"></div>
+
+  <div class="tabs">
+    <button class="tab active" onclick="showTab('home', this)">Visão Geral &amp; Porta Fixa</button>
+    <button class="tab" onclick="showTab('worlds', this)">Mundos (.mcworld)</button>
+    <button class="tab" onclick="showTab('settings', this)">Versão &amp; Opções (Aternos)</button>
+    <button class="tab" onclick="showTab('console', this)">Console &amp; Diagnóstico</button>
+    <button class="tab" onclick="showTab('tutorial', this)">Tutorial (PC &rarr; Celular)</button>
+  </div>
+
+  <!-- TAB HOME -->
+  <section id="tab-home" class="grid">
+    <div class="card">
+      <h2>Controle de Hospedagem</h2>
+      <div class="row">
+        <button onclick="post('/api/hosting/start')">Ligar Hospedagem (Proxy + Lobby)</button>
+        <button class="red" onclick="post('/api/hosting/stop')">Desligar Tudo</button>
+      </div>
+      <div class="row">
+        <button class="sky" onclick="post('/api/main/start')">Ligar Servidor Principal Agora</button>
+        <button class="sec" onclick="post('/api/main/stop')">Pausar Principal (Manter Lobby)</button>
+      </div>
+      <div id="pingBox" class="sub">Clique em Testar Ping para verificar resposta RakNet UDP na porta fixa.</div>
+      <button class="sec" onclick="testPing()">Testar Ping RakNet Real</button>
+    </div>
+
+    <div class="card">
+      <h2>Endereços &amp; Porta Fixa Travada</h2>
+      <div id="connInfo" class="sub">Carregando...</div>
+      <label>Para entrar no Minecraft Bedrock do mesmo Windows 10/11 (Loopback UWP), execute 1 vez no PowerShell Admin:
+        <input id="uwpCmd" readonly value='CheckNetIsolation LoopbackExempt -a -n="Microsoft.MinecraftUWP_8wekyb3d8bbwe"'>
+      </label>
+      <button class="sec" onclick="copyText('uwpCmd')">Copiar Comando Loopback</button>
+    </div>
+  </section>
+
+  <!-- TAB WORLDS -->
+  <section id="tab-worlds" class="grid hide">
+    <div class="card">
+      <h2>Criar Novo Mundo (Pré-gera LevelDB no Disco)</h2>
+      <label>Nome do Mundo <input id="wName" placeholder="Ex.: Sobrevivência Amigos"></label>
+      <label>Seed (número ou texto) <input id="wSeed" value="404040"></label>
+      <div class="row">
+        <button type="button" class="sec" onclick="setSeed('1029384756')">Ilha Survival</button>
+        <button type="button" class="sec" onclick="setSeed('-88442211')">Vila Costeira</button>
+        <button type="button" class="sec" onclick="setSeed('8675309')">Planície</button>
+        <button type="button" class="sec" onclick="setSeed(String(Math.floor(Math.random()*9000000)+100000))">Aleatória</button>
+      </div>
+      <div class="row">
+        <label style="flex:1">Tipo
+          <select id="wType">
+            <option value="natural">Normal (Natural)</option>
+            <option value="island">Ilha Survival</option>
+            <option value="flat">Superplano</option>
+          </select>
+        </label>
+        <label style="flex:1">Modo
+          <select id="wGm">
+            <option value="survival">Sobrevivência</option>
+            <option value="creative">Criativo</option>
+            <option value="adventure">Aventura</option>
+          </select>
+        </label>
+        <label style="flex:1">Dificuldade
+          <select id="wDiff">
+            <option value="normal">Normal</option>
+            <option value="easy">Fácil</option>
+            <option value="hard">Difícil</option>
+            <option value="peaceful">Pacífico</option>
+          </select>
+        </label>
+      </div>
+      <label><input type="checkbox" id="wStruct" checked style="width:auto"> Gerar Estruturas</label>
+      <button onclick="createWorld()">Criar Mundo e Ativar Agora</button>
+      <hr style="border-color:var(--border);width:100%">
+      <h2>Importar Mundo (.mcworld ou .zip)</h2>
+      <input type="file" id="wFile" accept=".mcworld,.zip">
+      <button class="sec" onclick="importWorld()">Enviar e Importar Mundo</button>
+    </div>
+
+    <div class="card">
+      <h2>Mundos Salvos no PC (<span id="wCount">0</span>)</h2>
+      <div class="sub">Use <b>Baixar .mcworld</b> para copiar qualquer mundo criado aqui direto para o aplicativo no celular!</div>
+      <div id="worldList" style="display:flex;flex-direction:column;gap:10px"></div>
+    </div>
+  </section>
+
+  <!-- TAB SETTINGS -->
+  <section id="tab-settings" class="grid hide">
+    <div class="card">
+      <h2>Versão do Minecraft Bedrock &amp; Porta Fixa</h2>
+      <label>Versão do Servidor (da mais nova até 1.21.40)
+        <select id="sVer"></select>
+      </label>
+      <label>Porta Externa Fixa (padrão 19132 — não muda ao desligar)
+        <input id="sPort" type="number" min="1024" max="65535" value="19132">
+      </label>
+      <label>Nome do Servidor <input id="sName"></label>
+      <label>MOTD (descrição na lista) <input id="sMotd"></label>
+      <div class="row">
+        <label style="flex:1">Máx. Jogadores <input id="sMax" type="number" min="1" max="30"></label>
+        <label style="flex:1">Chunks <input id="sChunks" type="number" min="4" max="16"></label>
+        <label style="flex:1">RAM MB <input id="sRam" type="number" min="192" max="2048"></label>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Segurança, Autenticação e Regras</h2>
+      <label><input type="checkbox" id="sXbox" style="width:auto"> Exigir Conta Xbox Live (Offline/LAN se desmarcado)</label>
+      <label><input type="checkbox" id="sWake" style="width:auto"> Auto-Wake (Lobby liga o Principal quando alguém entra)</label>
+      <label><input type="checkbox" id="sTcp" style="width:auto"> Ativar NetherNet TCP junto com RakNet UDP (Modo Dual)</label>
+      <label><input type="checkbox" id="sPvp" style="width:auto"> PvP entre Jogadores</label>
+      <label><input type="checkbox" id="sKeepInv" style="width:auto"> Manter Inventário ao Morrer (KeepInventory)</label>
+      <label><input type="checkbox" id="sCoords" style="width:auto"> Mostrar Coordenadas na Tela</label>
+      <button onclick="saveSettings()">Salvar Configurações</button>
+    </div>
+  </section>
+
+  <!-- TAB CONSOLE -->
+  <section id="tab-console" class="card hide">
+    <h2>Console ao Vivo &amp; Diagnóstico (Estilo Aternos)</h2>
+    <div id="diagBox" class="diag hide"></div>
+    <div class="row">
+      <button class="sec" onclick="setLogTab('main')">Principal</button>
+      <button class="sec" onclick="setLogTab('lobby')">Lobby</button>
+      <button class="sec" onclick="setLogTab('proxy')">Proxy</button>
+      <button class="sec" onclick="copyLogs()">Copiar Logs</button>
+    </div>
+    <div id="logBox" class="mono"></div>
+    <div class="row">
+      <input id="cmdIn" placeholder="Comando (ex: list, op Nome, time set day, save-all, help)" style="flex:1" onkeydown="if(event.key==='Enter')sendCmd()">
+      <button onclick="sendCmd()">Enviar Comando</button>
+    </div>
+    <div class="row">
+      <button class="sec" onclick="quickCmd('list')">list</button>
+      <button class="sec" onclick="quickCmd('save-all')">save-all</button>
+      <button class="sec" onclick="quickCmd('time set day')">time set day</button>
+      <button class="sec" onclick="quickCmd('weather clear')">weather clear</button>
+      <button class="sec" onclick="quickCmd('help')">help</button>
+    </div>
+  </section>
+
+  <!-- TAB TUTORIAL -->
+  <section id="tab-tutorial" class="card hide">
+    <h2>Tutorial Completo: Como criar no PC e passar para o LG K40S</h2>
+    <p><b>1. Como criar e testar o mundo aqui no PC:</b></p>
+    <p>&bull; Abra a aba <b>Mundos (.mcworld)</b>, digite o nome e clique em <b>Criar Mundo e Ativar Agora</b>. O sistema já cria o arquivo <code>level.dat</code> e os chunks iniciais.</p>
+    <p>&bull; Na aba <b>Visão Geral</b>, clique em <b>Ligar Hospedagem</b>. Você pode entrar pelo Minecraft do PC (<code>127.0.0.1:19132</code>) ou pelo Minecraft do celular no mesmo Wi-Fi usando o IP LAN mostrado na tela.</p>
+    <p><b>2. Como enviar o mundo do PC para o aplicativo do celular:</b></p>
+    <p>&bull; Na aba <b>Mundos</b>, clique em <b>Baixar .mcworld</b> no mundo desejado.</p>
+    <p>&bull; Copie o arquivo <code>.mcworld</code> para o celular (cabo USB, WhatsApp ou Drive), abra o app <b>MineHost Bedrock</b> &rarr; <b>Painel &rarr; Configuração de Mundos &rarr; Importar Mundo (.mcworld)</b> e clique em <b>Usar</b>.</p>
+    <p><b>3. Como deixar a Porta Fixa sem mudar ao desligar o servidor:</b></p>
+    <p>&bull; O app trava a porta externa em <code>19132</code> e coloca Lobby (<code>29133</code>) e Principal (<code>29134</code>) em portas separadas. Assim, mesmo que você desligue ou reinicie o servidor por acidente, a porta <code>19132</code> não muda nunca.</p>
+    <p>&bull; Se o IP Wi-Fi do celular mudar quando o roteador reiniciar, no Android vá em <b>Configurações &rarr; Wi-Fi &rarr; Rede &rarr; Avançado &rarr; IP Estático</b> para fixar o IP local do LG K40S também.</p>
+  </section>
+</div>
+
+<script>
+let lastState = null;
+let curLogTab = 'main';
+let formDirty = false;
+
+function showTab(id, btn) {
+  document.querySelectorAll('section').forEach(s => s.classList.add('hide'));
+  document.getElementById('tab-' + id).classList.remove('hide');
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+}
+
+function setSeed(v) { document.getElementById('wSeed').value = v; }
+function setLogTab(t) { curLogTab = t; renderLogs(); }
+
+async function post(url, body) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : '{}'
+  });
+  const data = await res.json().catch(() => ({}));
+  if (data.error) alert(data.error);
+  refresh();
+}
+
+async function createWorld() {
+  const name = document.getElementById('wName').value.trim();
+  if (!name) return alert('Digite um nome para o mundo.');
+  await post('/api/worlds/create', {
+    name,
+    seed: document.getElementById('wSeed').value,
+    world_type: document.getElementById('wType').value,
+    gamemode: document.getElementById('wGm').value,
+    difficulty: document.getElementById('wDiff').value,
+    generate_structures: document.getElementById('wStruct').checked
+  });
+  document.getElementById('wName').value = '';
+  loadWorlds();
+}
+
+async function importWorld() {
+  const inp = document.getElementById('wFile');
+  if (!inp.files || !inp.files[0]) return alert('Selecione um arquivo .mcworld ou .zip.');
+  const fd = new FormData();
+  fd.append('file', inp.files[0]);
+  const res = await fetch('/api/worlds/import', { method: 'POST', body: fd });
+  if (!res.ok) return alert(await res.text());
+  inp.value = '';
+  loadWorlds();
+  alert('Mundo importado com sucesso!');
+}
+
+async function loadWorlds() {
+  const res = await fetch('/api/worlds');
+  const data = await res.json();
+  const list = data.worlds || [];
+  document.getElementById('wCount').textContent = list.length;
+  const el = document.getElementById('worldList');
+  el.innerHTML = '';
+  list.forEach(w => {
+    const div = document.createElement('div');
+    div.className = 'world-item';
+    const kb = (w.size_bytes / 1024).toFixed(1);
+    const badge = w.is_active ? '<span style="color:var(--emerald);font-weight:700">ATIVO</span>' : '';
+    const lvl = w.has_level_dat ? 'level.dat OK' : 'será gerado ao ligar';
+    div.innerHTML =
+      '<div class="row" style="justify-content:space-between"><b>' + esc(w.display_name) + '</b>' + badge + '</div>' +
+      '<div class="sub">Pasta: <code>' + esc(w.folder_name) + '</code> &bull; ' + kb + ' KB &bull; ' + lvl + '</div>' +
+      '<div class="row">' +
+        (!w.is_active ? '<button class="sec" onclick="activateWorld(\'' + escAttr(w.folder_name) + '\')">Usar</button>' : '') +
+        '<a href="/api/worlds/export?folder=' + encodeURIComponent(w.folder_name) + '" style="text-decoration:none"><button type="button" class="sky">Baixar .mcworld</button></a>' +
+        (!w.is_active && w.folder_name !== 'world' ? '<button class="red" onclick="deleteWorld(\'' + escAttr(w.folder_name) + '\')">Excluir</button>' : '') +
+      '</div>';
+    el.appendChild(div);
+  });
+}
+
+async function activateWorld(folder) { await post('/api/worlds/activate', { folder }); loadWorlds(); }
+async function deleteWorld(folder) { await post('/api/worlds/delete', { folder }); loadWorlds(); }
+
+async function saveSettings() {
+  const s = Object.assign({}, lastState.settings);
+  s.minecraft_version = document.getElementById('sVer').value;
+  s.external_port = parseInt(document.getElementById('sPort').value, 10) || 19132;
+  s.server_name = document.getElementById('sName').value;
+  s.motd = document.getElementById('sMotd').value;
+  s.max_players = parseInt(document.getElementById('sMax').value, 10) || 8;
+  s.chunk_radius = parseInt(document.getElementById('sChunks').value, 10) || 8;
+  s.ram_limit_mb = parseInt(document.getElementById('sRam').value, 10) || 512;
+  s.xbox_auth = document.getElementById('sXbox').checked;
+  s.auto_wake = document.getElementById('sWake').checked;
+  s.enable_tcp = document.getElementById('sTcp').checked;
+  s.gamerules = Object.assign({}, s.gamerules, {
+    pvp: document.getElementById('sPvp').checked,
+    keep_inventory: document.getElementById('sKeepInv').checked,
+    show_coordinates: document.getElementById('sCoords').checked
+  });
+  formDirty = false;
+  await post('/api/settings', s);
+  alert('Configurações salvas! Se o servidor estiver ligado, reinicie para aplicar.');
+}
+
+async function sendCmd() {
+  const inp = document.getElementById('cmdIn');
+  const cmd = inp.value.trim();
+  if (!cmd) return;
+  inp.value = '';
+  await post('/api/console', { command: cmd });
+}
+function quickCmd(c) { post('/api/console', { command: c }); }
+
+async function testPing() {
+  const res = await fetch('/api/ping');
+  const d = await res.json();
+  document.getElementById('pingBox').textContent = d.ok
+    ? 'RESPOSTA RAKNET OK (' + d.latency_ms + ' ms): ' + d.motd
+    : 'Sem resposta: ' + (d.error || 'Ligue a hospedagem primeiro');
+}
+
+function copyText(id) { navigator.clipboard.writeText(document.getElementById(id).value); }
+function copyLogs() { navigator.clipboard.writeText(document.getElementById('logBox').textContent); }
+
+function renderLogs() {
+  if (!lastState) return;
+  const lines = (lastState.logs && lastState.logs[curLogTab]) || [];
+  const box = document.getElementById('logBox');
+  box.textContent = lines.join('\n');
+  box.scrollTop = box.scrollHeight;
+
+  const joined = lines.join('\n').toLowerCase();
+  const diag = document.getElementById('diagBox');
+  let tip = '';
+  if (joined.includes('x509') || joined.includes('xbox live auth')) {
+    tip = 'Diagnóstico: Falha ao validar Xbox Live Auth. Verifique a internet ou desmarque "Exigir Conta Xbox Live" na aba Versão & Opções.';
+  } else if (joined.includes('address already in use') || joined.includes('only one usage')) {
+    tip = 'Diagnóstico: A porta já está em uso por outro processo. Aguarde 2 segundos e clique novamente ou verifique se não há outro servidor aberto.';
+  } else if (joined.includes('versão') || joined.includes('protocol')) {
+    tip = 'Diagnóstico: Verifique na aba Versão & Opções se a versão do servidor bate com a versão do seu Minecraft.';
+  }
+  if (tip) { diag.textContent = tip; diag.classList.remove('hide'); } else { diag.classList.add('hide'); }
+}
+
+function esc(s) { return String(s||'').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+function escAttr(s) { return String(s||'').replace(/[^a-zA-Z0-9_-]/g, ''); }
+
+async function refresh() {
+  const res = await fetch('/api/status');
+  const d = await res.json();
+  lastState = d;
+
+  const setPill = (id, label, st) => {
+    const el = document.getElementById(id);
+    el.className = 'pill ' + st;
+    el.textContent = label + ': ' + st;
+  };
+  setPill('pMain', 'Principal', d.main_state);
+  setPill('pLobby', 'Lobby', d.lobby_state);
+  setPill('pProxy', 'Proxy', d.proxy_state);
+
+  const errB = document.getElementById('errBanner');
+  if (d.last_error) { errB.textContent = d.last_error; errB.classList.remove('hide'); } else { errB.classList.add('hide'); }
+
+  const port = d.settings.external_port;
+  const ips = (d.lan_ips && d.lan_ips.length) ? d.lan_ips.map(ip => '<code>' + esc(ip) + ':' + port + '</code>').join(' &bull; ') : '<code>127.0.0.1:' + port + '</code>';
+  document.getElementById('connInfo').innerHTML =
+    '<b>Minecraft no mesmo PC:</b> <code>127.0.0.1:' + port + '</code><br>' +
+    '<b>Celular/Amigos no mesmo Wi-Fi:</b> ' + ips + '<br>' +
+    '<b>Versão ativa:</b> <code>' + esc(d.settings.minecraft_version) + '</code> &bull; <b>Porta Fixa:</b> ' + port + ' (Roteamento atual: <b>' + esc(d.proxy_target.toUpperCase()) + '</b>)';
+
+  if (!formDirty) {
+    const sel = document.getElementById('sVer');
+    if (sel.options.length === 0 && d.versions) {
+      d.versions.forEach(v => {
+        const opt = document.createElement('option');
+        opt.value = v.id; opt.textContent = v.label;
+        sel.appendChild(opt);
+      });
+    }
+    sel.value = d.settings.minecraft_version;
+    document.getElementById('sPort').value = d.settings.external_port;
+    document.getElementById('sName').value = d.settings.server_name;
+    document.getElementById('sMotd').value = d.settings.motd;
+    document.getElementById('sMax').value = d.settings.max_players;
+    document.getElementById('sChunks').value = d.settings.chunk_radius;
+    document.getElementById('sRam').value = d.settings.ram_limit_mb;
+    document.getElementById('sXbox').checked = !!d.settings.xbox_auth;
+    document.getElementById('sWake').checked = !!d.settings.auto_wake;
+    document.getElementById('sTcp').checked = !!d.settings.enable_tcp;
+    document.getElementById('sPvp').checked = !!(d.settings.gamerules && d.settings.gamerules.pvp);
+    document.getElementById('sKeepInv').checked = !!(d.settings.gamerules && d.settings.gamerules.keep_inventory);
+    document.getElementById('sCoords').checked = !!(d.settings.gamerules && d.settings.gamerules.show_coordinates);
+  }
+  renderLogs();
+}
+
+document.getElementById('tab-settings').addEventListener('input', () => { formDirty = true; });
+refresh();
+loadWorlds();
+setInterval(refresh, 2500);
+</script>
+</body>
+</html>`

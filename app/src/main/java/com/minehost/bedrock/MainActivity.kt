@@ -26,6 +26,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.content.ContextCompat
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -146,31 +147,31 @@ class MainActivity : ComponentActivity() {
                                 selected = currentRoute == "home",
                                 onClick = { navigateTo("home") },
                                 icon = { Icon(Icons.Default.Home, null) },
-                                label = { Text("Início") }
+                                label = { Text("Início", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                             )
                             NavigationBarItem(
                                 selected = currentRoute == "main_server",
                                 onClick = { navigateTo("main_server") },
                                 icon = { Icon(Icons.Default.Dns, null) },
-                                label = { Text("Servidor") }
+                                label = { Text("Servidor", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                             )
                             NavigationBarItem(
                                 selected = currentRoute == "console",
                                 onClick = { navigateTo("console") },
                                 icon = { Icon(Icons.Default.Terminal, null) },
-                                label = { Text("Console") }
+                                label = { Text("Console", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                             )
                             NavigationBarItem(
                                 selected = currentRoute == "network",
                                 onClick = { navigateTo("network") },
                                 icon = { Icon(Icons.Default.Lan, null) },
-                                label = { Text("Rede") }
+                                label = { Text("Rede", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                             )
                             NavigationBarItem(
                                 selected = currentRoute == "hub",
                                 onClick = { navigateTo("hub") },
                                 icon = { Icon(Icons.Default.Dashboard, null) },
-                                label = { Text("Painel") }
+                                label = { Text("Painel", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                             )
                         }
                     }
@@ -225,7 +226,7 @@ class MainActivity : ComponentActivity() {
                                 profile = profile,
                                 worlds = worlds,
                                 onSaveProfile = { viewModel.saveProfile(it) },
-                                onCreateWorld = { n, s -> viewModel.createWorld(n, s) },
+                                onCreateWorld = { draft, name -> viewModel.createWorld(draft, name) },
                                 onActivateWorld = { viewModel.activateWorld(it) },
                                 onDeleteWorld = { viewModel.deleteWorld(it) },
                                 onImportWorld = { uri, lbl -> viewModel.importWorldUri(uri, lbl) },
@@ -269,14 +270,16 @@ class MainActivity : ComponentActivity() {
                                 lobbyLogs = lobbyLogs,
                                 proxyLogs = proxyLogs,
                                 tunnelLogs = tunnelLogs,
-                                onSendCommand = { t, c -> viewModel.sendConsoleCommand(t, c) }
+                                onSendCommand = { t, c -> viewModel.sendConsoleCommand(t, c) },
+                                onClearLogs = { t -> viewModel.clearLogs(t) }
                             )
                         }
                         composable("players") {
                             PlayersScreen(
                                 snapshot = snapshot,
                                 lists = playerLists,
-                                onPlayerAction = { a, p, r -> viewModel.playerAction(a, p, r) }
+                                onPlayerAction = { a, p, r -> viewModel.playerAction(a, p, r) },
+                                onSendServerCommand = { cmd -> viewModel.sendConsoleCommand("main", cmd) }
                             )
                         }
                         composable("network") {

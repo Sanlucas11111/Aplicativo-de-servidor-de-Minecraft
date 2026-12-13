@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lan
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Share
@@ -46,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.minehost.bedrock.core.model.DeviceTelemetry
 import com.minehost.bedrock.core.model.HostingSnapshot
@@ -54,12 +57,15 @@ import com.minehost.bedrock.core.model.ServerProfile
 import com.minehost.bedrock.core.model.TunnelRuntimeState
 import com.minehost.bedrock.core.network.LocalAddresses
 import com.minehost.bedrock.core.network.NetworkUtils
+import com.minehost.bedrock.ui.components.CompactButton
+import com.minehost.bedrock.ui.components.CompactOutlinedButton
 import com.minehost.bedrock.ui.components.SectionCard
 import com.minehost.bedrock.ui.components.StatusPill
 import com.minehost.bedrock.ui.components.copyToClipboard
 import com.minehost.bedrock.ui.components.formatDuration
 import com.minehost.bedrock.ui.components.openUrl
 import com.minehost.bedrock.ui.components.shareText
+import com.minehost.bedrock.ui.components.stripMinecraftCodes
 import com.minehost.bedrock.ui.theme.AmberWarn
 import com.minehost.bedrock.ui.theme.CrimsonError
 import com.minehost.bedrock.ui.theme.EmeraldPrimary
@@ -99,25 +105,31 @@ fun HomeScreen(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("Modo Otimizado LG K40S (${telemetry.primaryAbi})", fontWeight = FontWeight.Bold, color = Color(0xFFA7F3D0))
+                        Text(
+                            "Modo LG K40S (${telemetry.primaryAbi})",
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFA7F3D0),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         Text(
                             "RAM aparelho: ${telemetry.totalRamMb} MB • Alvo leve ativo (Zero JVM)",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFFD1FAE5)
                         )
                     }
-                    OutlinedButton(onClick = onApplyK40sPreset) {
-                        Text("Ajuste Turbo")
+                    Spacer(Modifier.width(8.dp))
+                    CompactOutlinedButton(onClick = onApplyK40sPreset) {
+                        Text("Turbo", maxLines = 1, softWrap = false)
                     }
                 }
             }
         }
 
-        SectionCard(title = "${profile.name} (Minecraft Bedrock)") {
+        SectionCard(title = "${stripMinecraftCodes(profile.name)} • ${profile.minecraftVersion.advertisedVersion}") {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -126,6 +138,12 @@ fun HomeScreen(
                 StatusPill("Lobby", snapshot.lobbyState)
                 StatusPill("Proxy", snapshot.proxyState)
             }
+
+            Text(
+                "Versão: ${profile.minecraftVersion.displayName} • Mundo: ${profile.activeWorldFolder}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
             if (snapshot.mainState == ProcessState.STARTING) {
                 Spacer(Modifier.height(4.dp))
@@ -152,7 +170,7 @@ fun HomeScreen(
                     ) {
                         Icon(Icons.Default.PlayArrow, null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Ligar Hospedagem (Proxy + Lobby)")
+                        Text("Ligar Hospedagem (Proxy + Lobby)", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 } else {
                     Button(
@@ -162,7 +180,7 @@ fun HomeScreen(
                     ) {
                         Icon(Icons.Default.Stop, null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Desligar Tudo")
+                        Text("Desligar Tudo", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -173,12 +191,12 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (snapshot.mainState == ProcessState.STOPPED || snapshot.mainState == ProcessState.ERROR) {
-                        OutlinedButton(onClick = onStartMain, modifier = Modifier.weight(1f)) {
-                            Text("Ligar Principal Agora")
+                        CompactOutlinedButton(onClick = onStartMain, modifier = Modifier.weight(1f)) {
+                            Text("Ligar Principal Agora", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     } else if (snapshot.mainState == ProcessState.ONLINE) {
-                        OutlinedButton(onClick = onStopMain, modifier = Modifier.weight(1f)) {
-                            Text("Pausar Principal (Manter Lobby)")
+                        CompactOutlinedButton(onClick = onStopMain, modifier = Modifier.weight(1f)) {
+                            Text("Pausar Principal (Manter Lobby)", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -186,11 +204,13 @@ fun HomeScreen(
         }
 
         SectionCard(title = "Telemetria Real do Aparelho") {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                MetricTile("Jogadores", "$totalOnline / ${profile.maxPlayers}", Modifier.weight(1f))
-                MetricTile("RAM Motor", "${totalEngineRam} MB", Modifier.weight(1f))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                MetricTile("Jogadores Online", "$totalOnline / ${profile.maxPlayers}", Modifier.weight(1f))
+                MetricTile("RAM do Motor", "$totalEngineRam MB", Modifier.weight(1f))
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 MetricTile("Temp. Bateria", "${telemetry.batteryTempCelsius}°C", Modifier.weight(1f))
-                MetricTile("Uptime", formatDuration(snapshot.uptimeSeconds), Modifier.weight(1f))
+                MetricTile("Tempo Ativo", formatDuration(snapshot.uptimeSeconds), Modifier.weight(1f))
             }
             Text(
                 "RAM livre no Android: ${telemetry.availableRamMb} MB de ${telemetry.totalRamMb} MB • Energia: ${telemetry.chargerType}",
@@ -206,6 +226,18 @@ fun HomeScreen(
                 fontWeight = FontWeight.Bold,
                 color = SkyAccent
             )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Default.Lock, null, tint = EmeraldPrimary, modifier = Modifier.size(16.dp))
+                Text(
+                    text = if (profile.fixedPortLocked) {
+                        "Porta Fixa ${profile.externalPort} travada (não muda ao desligar)"
+                    } else {
+                        "Porta externa: ${profile.externalPort}"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = EmeraldPrimary
+                )
+            }
             localAddresses.hotspotIp?.let { hp ->
                 Text("Hotspot Roteador: $hp:${profile.externalPort}", style = MaterialTheme.typography.bodySmall)
             }
@@ -213,22 +245,22 @@ fun HomeScreen(
                 Text("Rede Local (LAN): ${localAddresses.preferredIp}:${profile.externalPort}", style = MaterialTheme.typography.bodySmall)
             } else {
                 Text(
-                    "Modo local/Wi-Fi ativo. Para amigos de outra rede, configure FRP/Playit em Rede.",
+                    "Modo Wi-Fi/LAN ativo. Para amigos em outra internet, configure FRP ou Playit em Rede.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactOutlinedButton(
                     onClick = { copyToClipboard(context, "MineHost Bedrock", preferredAddr) },
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Default.ContentCopy, null)
+                    Icon(Icons.Default.ContentCopy, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Copiar")
+                    Text("Copiar", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
-                OutlinedButton(
+                CompactOutlinedButton(
                     onClick = {
                         val parts = preferredAddr.split(":")
                         val h = parts.firstOrNull() ?: localAddresses.preferredIp
@@ -237,20 +269,20 @@ fun HomeScreen(
                     },
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Default.Share, null)
+                    Icon(Icons.Default.Share, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Enviar")
+                    Text("Enviar", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
-                Button(
+                CompactButton(
                     onClick = {
                         val parts = preferredAddr.split(":")
                         val h = parts.firstOrNull() ?: localAddresses.preferredIp
                         val p = parts.getOrNull(1)?.toIntOrNull() ?: profile.externalPort
-                        openUrl(context, NetworkUtils.buildBedrockDeepLink(profile.name, h, p))
+                        openUrl(context, NetworkUtils.buildBedrockDeepLink(stripMinecraftCodes(profile.name), h, p))
                     },
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Abrir MC")
+                    Text("Abrir MC", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -264,7 +296,7 @@ fun HomeScreen(
                 QuickNavChip("Mundos", Icons.Default.Public) { onNavigate("worlds") }
                 QuickNavChip("Addons/Plugins", Icons.Default.Extension) { onNavigate("addons") }
                 QuickNavChip("Arquivos", Icons.Default.Folder) { onNavigate("files") }
-                QuickNavChip("Rede/Túnel", Icons.Default.Lan) { onNavigate("network") }
+                QuickNavChip("Rede/Porta", Icons.Default.Lan) { onNavigate("network") }
                 QuickNavChip("Painel Completo", Icons.Default.Dns) { onNavigate("hub") }
             }
         }
@@ -273,18 +305,18 @@ fun HomeScreen(
 
 @Composable
 private fun MetricTile(label: String, value: String, modifier: Modifier = Modifier) {
-    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, fontWeight = FontWeight.Bold, color = Color.White)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column(modifier = modifier, horizontalAlignment = Alignment.Start) {
+        Text(value, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
     }
 }
 
 @Composable
 private fun QuickNavChip(label: String, icon: ImageVector, onClick: () -> Unit) {
-    OutlinedButton(onClick = onClick) {
-        Icon(icon, null)
+    CompactOutlinedButton(onClick = onClick) {
+        Icon(icon, null, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(6.dp))
-        Text(label)
+        Text(label, maxLines = 1, softWrap = false)
     }
 }
 
@@ -293,13 +325,13 @@ fun DashboardHubScreen(onNavigate: (String) -> Unit) {
     val items = listOf(
         Triple("Servidor Principal", "Versão Bedrock, RAM, jogadores, regras", "main_server" to Icons.Default.Dns),
         Triple("Lobby de Espera (Srv 2)", "Mensagens, título, BossBar e teste", "lobby" to Icons.Default.Weekend),
-        Triple("Configuração de Mundos", "Seeds, importar/exportar .mcworld", "worlds" to Icons.Default.Public),
+        Triple("Configuração de Mundos", "Criar, tutorial, seeds e .mcworld", "worlds" to Icons.Default.Public),
         Triple("Addons & Plugins", "Plugins nativos, .mcpack e catálogo", "addons" to Icons.Default.Extension),
         Triple("Gerenciador de Arquivos", "Explorar pastas, editar configs", "files" to Icons.Default.Folder),
-        Triple("Console ao Vivo", "Logs e comandos de admin", "console" to Icons.Default.Terminal),
-        Triple("Jogadores", "Online, OP, Whitelist e Banimentos", "players" to Icons.Default.Group),
-        Triple("Rede, Portas e Túneis", "IP, ping real RakNet, FRP/Playit", "network" to Icons.Default.Lan),
-        Triple("Desempenho e Energia", "Auto-start, auto-stop, guia LG K40S", "performance" to Icons.Default.Speed),
+        Triple("Console & Diagnóstico", "Logs, soluções automáticas e comandos", "console" to Icons.Default.Terminal),
+        Triple("Jogadores", "Online, ações rápidas, OP, Whitelist e Ban", "players" to Icons.Default.Group),
+        Triple("Rede, Porta Fixa e Túnel", "Porta travada, ping RakNet, FRP/Playit", "network" to Icons.Default.Lan),
+        Triple("Desempenho e Energia", "Auto-start, auto-backup, guia LG K40S", "performance" to Icons.Default.Speed),
         Triple("Backups", "Criar, restaurar e exportar .zip", "backups" to Icons.Default.Backup),
         Triple("Histórico de Atividades", "Auditoria real de eventos", "history" to Icons.Default.History),
         Triple("Tela Inicial", "Resumo de hospedagem e endereço", "home" to Icons.Default.AccountTree)
@@ -325,7 +357,7 @@ fun DashboardHubScreen(onNavigate: (String) -> Unit) {
                     Icon(routeIcon.second, null, tint = EmeraldPrimary)
                     Spacer(Modifier.width(14.dp))
                     Column {
-                        Text(title, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text(title, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }

@@ -1,24 +1,25 @@
-# MineHost Android — Edição Minecraft Bedrock (Otimizada para LG K40S)
+# MineHost Android — Edição Minecraft Bedrock (Otimizada para LG K40S + Painel Windows PC)
 
-Aplicativo Android independente (APK nativo, **sem root e sem Termux**) que transforma o seu celular em uma hospedagem para **Minecraft Bedrock Edition**, com sistema integrado de **Dois Servidores + Smart Proxy**, gerenciador de mundos, addons/plugins, arquivos, console ao vivo, backups e túneis para amigos.
+Aplicativo Android independente (APK nativo, **sem root e sem Termux**) que transforma o seu celular em uma hospedagem para **Minecraft Bedrock Edition**, com sistema integrado de **Dois Servidores + Smart Proxy**, seletor de versões (`1.26.70` até `1.21.40`), **Porta Fixa travada**, recursos inspirados no **Aternos**, gerenciador de mundos, tutoriais dentro do app e **Painel Local para Windows PC** (`Rodar-MineHost-No-PC.bat`).
 
-## Destaques Técnicos
+## Destaques Técnicos (v1.2.0)
 
-- **Zero JVM / Zero Box64 / Zero PRoot:** Motor nativo compilado em Go (`libminehost_engine.so`) para **ARM32 (`armeabi-v7a`)** e **ARM64 (`arm64-v8a`)**, consumindo uma fração mínima da RAM em comparação a servidores Java/emulados — ideal para os **2–3 GB de RAM do LG K40S (MediaTek Helio P22)**.
+- **Multi-Versão Minecraft Bedrock (`1.26.70` até `1.21.40`):** escolha exatamente a versão em que você e seus amigos estão jogando (ou ative Multi-Versão `1.26.x` / `1.21.40–1.26.70`).
+- **Zero JVM / Zero Box64 / Zero PRoot:** Motor nativo em Go (`libminehost_engine.so`) para **ARM32 (`armeabi-v7a`)** e **ARM64 (`arm64-v8a`)**, com certificados TLS/HTTPS embutidos e suporte a ICE WebRTC no Android 11+.
+- **Porta Fixa Travada (`19132`) com Separação Interna:** O Proxy escuta na porta externa fixa (`19132`), enquanto o Lobby (`29133`) e o Servidor Principal (`29134`) ficam isolados com auto-rebind automático. Mesmo se você desligar ou reiniciar o servidor, **sua porta não muda**.
 - **Arquitetura de 3 Processos Integrados:**
-  1. **Smart Proxy Bedrock (`0.0.0.0:19132`)**: Roteia conexões UDP (RakNet) e TCP (NetherNet) dinamicamente entre o Lobby e o Servidor Principal, reescreve a porta de resposta do pong para manter os jogadores no Proxy e aciona o Auto-Wake ao detectar entrada de jogadores.
-  2. **Servidor 2 — Lobby de Espera (`127.0.0.1:19133`)**: Mundo 3D leve sempre pronto (~22–44 MB RAM). Recebe amigos imediatamente enquanto o servidor principal está desligado, exibe mensagens progressivas no Chat/Title/BossBar e executa `packet.Transfer` automático assim que o servidor principal confirma prontidão real.
-  3. **Servidor 1 — Servidor Principal (`127.0.0.1:19134`)**: Gerador determinístico por seed (`natural`, `flat`, `island`), LevelDB oficial compatível com `.mcworld`, gamerules, OP/Whitelist/Bans, addons `.mcpack`/`.mcaddon` e 5 plugins nativos leves para amigos (`!sethome`, `!home`, `!spawn`, `!tpa`, `!tpaccept`, Kit Inicial, Proteção de Spawn).
-- **Automação de Energia e Proteção Térmica:** Auto-start na entrada, auto-stop por ociosidade (hibernando apenas o Servidor Principal enquanto o Lobby permanece ativo), proteção térmica configurável e Foreground Service com `WakeLock` e `WifiLock`.
-- **Acesso Local e Externo:** IP Wi-Fi/Hotspot local com link 1-clique `minecraft://`, verificador real de conexão UDP RakNet, UPnP com detector de CGNAT, túnel nativo **FRP (`libfrpc.so` ARM32/ARM64)** e **Playit.gg (`libplayit.so` ARM64)**.
+  1. **Smart Proxy Bedrock (`0.0.0.0:19132`)**: Roteamento UDP RakNet (+ TCP NetherNet opcional no Modo Dual), reescrita de porta/versão no Pong e gatilho automático de inicialização ao entrar no Lobby.
+  2. **Servidor 2 — Lobby de Espera (`127.0.0.1:29133`)**: Ilha 3D leve (~22–44 MB RAM) que recebe os jogadores enquanto o mundo principal liga e transfere automaticamente via `packet.Transfer`.
+  3. **Servidor 1 — Servidor Principal (`127.0.0.1:29134`)**: Gerador determinístico por seed (`natural`, `flat`, `island`), criação instantânea em LevelDB (`level.dat` + chunks iniciais), inventários salvos (`playerdb`), `.mcworld`, `.mcpack`, OP/Whitelist/Bans e plugins leves para amigos.
+- **Funções Estilo Aternos + Tutoriais no App:** Diagnóstico automático de erros no Console, botão **Copiar Log**, **Backup automático ao desligar o mundo**, ações rápidas por jogador online (`OP`, `Criativo`, `Survival`, `Spawn`, `Expulsar`), templates de Seeds com 1 toque e tutoriais passo a passo para Mundos e Porta Fixa.
+- **Painel Local no Windows PC (`Rodar-MineHost-No-PC.bat`):** Crie mundos, teste conexões no PC (`http://127.0.0.1:8088`) ou jogue no mesmo Wi-Fi e exporte diretamente em `.mcworld` para o LG K40S.
 
-## APKs Prontos
+## Downloads Prontos
 
-**Download direto no navegador do LG K40S:**
-- [**Baixar MineHost-Bedrock-LG-K40S-release.apk (v1.0.0)**](https://github.com/Sanlucas11111/Aplicativo-de-servidor-de-Minecraft/raw/main/dist/MineHost-Bedrock-LG-K40S-release.apk)
+**1. APK Android (LG K40S e outros celulares Android):**
+- [**Baixar MineHost-Bedrock-LG-K40S-release.apk (v1.2.0)**](https://github.com/Sanlucas11111/Aplicativo-de-servidor-de-Minecraft/raw/main/dist/MineHost-Bedrock-LG-K40S-release.apk)
 
-No repositório local, os builds ficam em:
-- `dist/MineHost-Bedrock-LG-K40S-release.apk` (recomendado para instalar no LG K40S)
-- `dist/MineHost-Bedrock-LG-K40S-debug.apk`
+**2. Rodar no Windows PC primeiro (para criar/testar mundos e passar pro celular):**
+- Baixe ou clone o repositório, clique duas vezes em [`Rodar-MineHost-No-PC.bat`](Rodar-MineHost-No-PC.bat) (ele extrai automaticamente [`dist/minehost-pc-windows-amd64.zip`](dist/minehost-pc-windows-amd64.zip)) e o painel abre em `http://127.0.0.1:8088`.
 
-Veja [docs/GUIA_LG_K40S.md](docs/GUIA_LG_K40S.md) para a configuração passo a passo no LG K40S e [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) para a arquitetura técnica detalhada.
+Veja [docs/GUIA_LG_K40S.md](docs/GUIA_LG_K40S.md) para o guia completo (Celular + PC) e [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) para a arquitetura técnica detalhada.

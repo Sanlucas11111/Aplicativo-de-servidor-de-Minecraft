@@ -10,6 +10,8 @@ keystore/*.jks
 !keystore/.gitkeep
 dist/*-debug.apk
 bedrock-engine/bin/
+pc-data/
+pc-bin/
 .cxx/
 captures/
 *.log

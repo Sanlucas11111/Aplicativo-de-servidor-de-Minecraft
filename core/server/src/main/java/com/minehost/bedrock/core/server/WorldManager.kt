@@ -30,14 +30,22 @@ class WorldManager(private val layout: ServerStorageLayout) {
 
     fun createWorld(folderRaw: String, displayName: String): WorldSummary {
         layout.ensureDirectories()
-        val clean = sanitizeWorldFolder(folderRaw)
-        val dir = layout.resolveWorldDir(clean)
+        val base = sanitizeWorldFolder(folderRaw)
+        var clean = base
+        var dir = layout.resolveWorldDir(clean)
+        var idx = 2
+        while (dir.exists() && (dir.listFiles()?.isNotEmpty() == true)) {
+            clean = "${base}_$idx"
+            dir = layout.resolveWorldDir(clean)
+            idx++
+        }
         dir.mkdirs()
-        File(dir, "levelname.txt").writeText(displayName.trim().ifEmpty { clean })
+        val label = displayName.trim().ifEmpty { clean }
+        File(dir, "levelname.txt").writeText(label, Charsets.UTF_8)
         return WorldSummary(
             folderName = dir.name,
-            displayName = displayName.trim().ifEmpty { clean },
-            sizeBytes = 0L,
+            displayName = label,
+            sizeBytes = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() },
             isActive = false,
             lastModifiedMs = System.currentTimeMillis()
         )

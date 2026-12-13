@@ -124,9 +124,13 @@ object ProfileMapper {
         updatedAtMs = profile.updatedAtMs
     )
 
-    fun fromEntity(entity: ServerProfileEntity): ServerProfile =
-        runCatching { json.decodeFromString<ServerProfile>(entity.jsonPayload) }
+    fun fromEntity(entity: ServerProfileEntity): ServerProfile {
+        val raw = runCatching { json.decodeFromString<ServerProfile>(entity.jsonPayload) }
             .getOrElse { ServerProfile(id = entity.id, name = entity.name) }
+        val safeLobby = if (raw.lobbyPort in 19132..19140 || raw.lobbyPort == raw.externalPort) 29133 else raw.lobbyPort
+        val safeMain = if (raw.mainPort in 19132..19140 || raw.mainPort == raw.externalPort || raw.mainPort == safeLobby) 29134 else raw.mainPort
+        return raw.copy(lobbyPort = safeLobby, mainPort = safeMain)
+    }
 }
 
 fun BackupEntity.toModel(): BackupRecord = BackupRecord(

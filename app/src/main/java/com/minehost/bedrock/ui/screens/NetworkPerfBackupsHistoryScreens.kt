@@ -7,6 +7,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,7 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -33,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.minehost.bedrock.core.model.ActivityEvent
 import com.minehost.bedrock.core.model.AutomationPolicy
@@ -42,13 +44,15 @@ import com.minehost.bedrock.core.model.DeviceTelemetry
 import com.minehost.bedrock.core.model.ServerProfile
 import com.minehost.bedrock.core.model.TunnelConfig
 import com.minehost.bedrock.core.model.TunnelRuntimeState
-import com.minehost.bedrock.core.model.TunnelStatus
 import com.minehost.bedrock.core.model.TunnelType
 import com.minehost.bedrock.core.network.LocalAddresses
-import com.minehost.bedrock.core.network.NetworkUtils
 import com.minehost.bedrock.core.network.UpnpResult
+import com.minehost.bedrock.ui.components.CompactButton
+import com.minehost.bedrock.ui.components.CompactOutlinedButton
 import com.minehost.bedrock.ui.components.SectionCard
+import com.minehost.bedrock.ui.components.TutorialAccordionCard
 import com.minehost.bedrock.ui.components.copyToClipboard
+import com.minehost.bedrock.ui.components.formatBedrockMotd
 import com.minehost.bedrock.ui.components.formatBytes
 import com.minehost.bedrock.ui.components.openUrl
 import com.minehost.bedrock.ui.components.shareText
@@ -61,6 +65,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NetworkScreen(
     profile: ServerProfile,
@@ -79,6 +84,7 @@ fun NetworkScreen(
 ) {
     val context = LocalContext.current
     var extPortText by remember(profile.externalPort) { mutableStateOf(profile.externalPort.toString()) }
+    var portLocked by remember(profile.id, profile.fixedPortLocked) { mutableStateOf(profile.fixedPortLocked) }
     var tunnelType by remember(tunnelConfig.type) { mutableStateOf(tunnelConfig.type) }
     var frpAddr by remember(tunnelConfig.frpServerAddr) { mutableStateOf(tunnelConfig.frpServerAddr) }
     var frpPort by remember(tunnelConfig.frpServerPort) { mutableStateOf(tunnelConfig.frpServerPort.toString()) }
@@ -93,52 +99,78 @@ fun NetworkScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        SectionCard(title = "Endereços Locais e Portas Internas") {
+        TutorialAccordionCard(
+            title = "Tutorial: Como usar Porta Fixa e conectar seus amigos",
+            steps = listOf(
+                "Porta Fixa Travada: o Proxy usa sempre a porta ${profile.externalPort} (padrão 19132) enquanto Lobby (${profile.lobbyPort}) e Principal (${profile.mainPort}) rodam em portas internas separadas. Se você desligar ou reiniciar o servidor sem querer, a porta ${profile.externalPort} não muda nunca.",
+                "Mesmo Wi-Fi / Roteador Hotspot: ligue a hospedagem na Tela Inicial e passe para seus amigos o IP mostrado abaixo + porta ${profile.externalPort}. No Minecraft deles: Jogar -> Servidores -> Adicionar Servidor.",
+                "Deixar o IP Wi-Fi do celular também fixo (opcional): no Android vá em Configurações -> Wi-Fi -> toque na engrenagem da sua rede -> Editar -> Opções Avançadas -> Definições de IP -> Estático.",
+                "Amigos de outra casa/internet: se seu Wi-Fi tiver IP público, toque no botão UPnP abaixo para liberar a porta no roteador. Se sua operadora usar CGNAT, ative um Túnel FRP abaixo."
+            )
+        )
+
+        SectionCard(title = "Endereços Locais e Porta Fixa") {
             Text("IP Wi-Fi (LAN): ${localAddresses.wifiIp ?: "Não conectado"}", fontWeight = FontWeight.SemiBold)
             Text("IP Roteador Hotspot: ${localAddresses.hotspotIp ?: "Desativado"}")
-            Text("Portas internas: Proxy=${profile.externalPort} (UDP/TCP) • Lobby=${profile.lobbyPort} • Principal=${profile.mainPort}", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "Porta Externa Fixa: ${profile.externalPort} (UDP/TCP) • Internas: Lobby=${profile.lobbyPort}, Principal=${profile.mainPort}",
+                style = MaterialTheme.typography.bodySmall
+            )
+
+            SwitchRow("Travar Porta Fixa (não alterar ao reiniciar)", portLocked) { portLocked = it }
 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = extPortText,
                     onValueChange = { extPortText = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("Porta Externa Bedrock") },
+                    label = { Text("Porta Externa Fixa") },
                     modifier = Modifier.weight(1f),
                     singleLine = true
                 )
                 Spacer(Modifier.width(8.dp))
-                Button(onClick = {
+                CompactButton(onClick = {
                     val p = extPortText.toIntOrNull()?.coerceIn(1024, 65535) ?: 19132
-                    onSavePorts(profile.copy(externalPort = p))
-                }) { Text("Aplicar") }
+                    onSavePorts(profile.copy(externalPort = p, fixedPortLocked = portLocked))
+                }) { Text("Aplicar", maxLines = 1, softWrap = false) }
+            }
+
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("19132 (Padrão)" to 19132, "19135" to 19135, "25565" to 25565).forEach { (lbl, presetPort) ->
+                    CompactOutlinedButton(onClick = {
+                        extPortText = presetPort.toString()
+                        onSavePorts(profile.copy(externalPort = presetPort, fixedPortLocked = portLocked))
+                    }) { Text(lbl, maxLines = 1, softWrap = false) }
+                }
             }
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onRefreshNetwork, modifier = Modifier.weight(1f)) { Text("Atualizar IPs") }
-                OutlinedButton(
+                CompactOutlinedButton(onClick = onRefreshNetwork, modifier = Modifier.weight(1f)) {
+                    Text("Atualizar", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
+                CompactOutlinedButton(
                     onClick = { copyToClipboard(context, "IP Local", "${localAddresses.preferredIp}:${profile.externalPort}") },
                     modifier = Modifier.weight(1f)
-                ) { Text("Copiar IP") }
-                OutlinedButton(
+                ) { Text("Copiar IP", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                CompactOutlinedButton(
                     onClick = { shareText(context, "Servidor Bedrock: ${localAddresses.preferredIp}:${profile.externalPort}") },
                     modifier = Modifier.weight(1f)
-                ) { Text("Enviar") }
+                ) { Text("Enviar", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
             }
         }
 
         SectionCard(title = "Verificador Real de Conexão (Ping RakNet UDP)") {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { onTestConnection("127.0.0.1", profile.externalPort) }, modifier = Modifier.weight(1f)) {
-                    Text("Testar Proxy Local")
+                CompactButton(onClick = { onTestConnection("127.0.0.1", profile.externalPort) }, modifier = Modifier.weight(1f)) {
+                    Text("Testar Proxy Local", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                OutlinedButton(onClick = { onTestConnection(localAddresses.preferredIp, profile.externalPort) }, modifier = Modifier.weight(1f)) {
-                    Text("Testar IP LAN")
+                CompactOutlinedButton(onClick = { onTestConnection(localAddresses.preferredIp, profile.externalPort) }, modifier = Modifier.weight(1f)) {
+                    Text("Testar IP LAN", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             probeResult?.let { res ->
                 Text(
                     text = if (res.reachable) {
-                        "CONEXÃO OK (${res.latencyMs} ms) -> ${res.target}\nMOTD: ${res.motd}"
+                        "CONEXÃO OK (${res.latencyMs} ms) -> ${res.target}\nServidor: ${formatBedrockMotd(res.motd)}"
                     } else {
                         "SEM RESPOSTA em ${res.target}: ${res.error}"
                     },
@@ -150,12 +182,12 @@ fun NetworkScreen(
 
         SectionCard(title = "Acesso Externo (Amigos de Outra Rede / CGNAT)") {
             Text(
-                "Nota técnica: Operadoras móveis e fibra residenciais costumam usar CGNAT (abrir porta no roteador não basta). Cloudflare Tunnel gratuito não suporta UDP Bedrock sem cliente WARP/cloudflared nos amigos. Para jogar à distância sem configurar roteador, use FRP ou Playit.gg.",
+                "Nota técnica: Operadoras móveis e fibra residenciais costumam usar CGNAT (abrir porta no roteador não basta). Cloudflare Tunnel gratuito não suporta UDP Bedrock sem cliente WARP nos amigos. Para jogar à distância sem configurar roteador, use FRP ou Playit.gg.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TunnelType.entries.forEach { t ->
                     FilterChip(selected = tunnelType == t, onClick = { tunnelType = t }, label = { Text(t.name) })
                 }
@@ -180,7 +212,7 @@ fun NetworkScreen(
             }
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
+                CompactButton(
                     onClick = {
                         onStartTunnel(
                             TunnelConfig(
@@ -195,8 +227,10 @@ fun NetworkScreen(
                         )
                     },
                     modifier = Modifier.weight(1f)
-                ) { Text("Salvar & Ligar Túnel") }
-                OutlinedButton(onClick = onStopTunnel, modifier = Modifier.weight(1f)) { Text("Desligar Túnel") }
+                ) { Text("Ligar Túnel", maxLines = 1, softWrap = false) }
+                CompactOutlinedButton(onClick = onStopTunnel, modifier = Modifier.weight(1f)) {
+                    Text("Desligar", maxLines = 1, softWrap = false)
+                }
             }
 
             Text("Estado do Túnel: ${tunnelState.status} — ${tunnelState.detail}", style = MaterialTheme.typography.bodySmall)
@@ -208,7 +242,7 @@ fun NetworkScreen(
             }
 
             OutlinedButton(onClick = onRunUpnp, modifier = Modifier.fillMaxWidth()) {
-                Text("Tentar Abertura Automática no Roteador (UPnP + Detector CGNAT)")
+                Text("Testar Abertura no Roteador (UPnP + CGNAT)")
             }
             upnpResult?.let { u ->
                 Text(u.message, style = MaterialTheme.typography.bodySmall, color = if (u.success && !u.isCgnatOrDoubleNat) EmeraldPrimary else AmberWarn)
@@ -233,6 +267,7 @@ fun PerformanceScreen(
     var restartMin by remember(policy) { mutableFloatStateOf(policy.scheduledRestartMinutes.toFloat()) }
     var thermalLimit by remember(policy) { mutableFloatStateOf(policy.thermalPauseCelsius) }
     var autoCrash by remember(policy) { mutableStateOf(policy.autoRestartOnCrash) }
+    var autoBackup by remember(policy) { mutableStateOf(policy.autoBackupOnStop) }
 
     Column(
         modifier = Modifier
@@ -253,7 +288,7 @@ fun PerformanceScreen(
             }
         }
 
-        SectionCard(title = "Automação de Energia, Ociosidade e Proteção Térmica") {
+        SectionCard(title = "Automação, Backup e Proteção Térmica") {
             SwitchRow("Ligar Servidor Principal ao Entrar no Lobby", autoWake) { autoWake = it }
             SwitchRow("Ligar também ao receber Ping na lista", wakePing) { wakePing = it }
             SwitchRow("Exigir carregador conectado para Auto-Wake", requireCharger) { requireCharger = it }
@@ -269,6 +304,7 @@ fun PerformanceScreen(
             Slider(value = thermalLimit, onValueChange = { thermalLimit = it }, valueRange = 40f..52f)
 
             SwitchRow("Recuperação automática após falha/crash", autoCrash) { autoCrash = it }
+            SwitchRow("Backup automático ao desligar o mundo (Estilo Aternos)", autoBackup) { autoBackup = it }
 
             Button(
                 onClick = {
@@ -281,7 +317,8 @@ fun PerformanceScreen(
                             requireChargerForAutoWake = requireCharger,
                             scheduledRestartMinutes = restartMin.roundToInt(),
                             thermalPauseCelsius = thermalLimit,
-                            autoRestartOnCrash = autoCrash
+                            autoRestartOnCrash = autoCrash,
+                            autoBackupOnStop = autoBackup
                         )
                     )
                 },
@@ -345,19 +382,25 @@ fun BackupsScreen(
                 Text("Nenhum backup criado ainda.", style = MaterialTheme.typography.bodySmall)
             } else {
                 backups.forEach { b ->
-                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                        Text(b.fileName, fontWeight = FontWeight.SemiBold)
+                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(b.fileName, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
                             "${fmt.format(Date(b.createdAtMs))} • Mundo: ${b.worldName} • ${formatBytes(b.sizeBytes)}",
                             style = MaterialTheme.typography.bodySmall
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { onRestoreBackup(b) }) { Text("Restaurar") }
-                            OutlinedButton(onClick = {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CompactOutlinedButton(onClick = { onRestoreBackup(b) }, modifier = Modifier.weight(1f)) {
+                                Text("Restaurar", maxLines = 1, softWrap = false)
+                            }
+                            CompactOutlinedButton(onClick = {
                                 exportRecord = b
                                 exportLauncher.launch(b.fileName)
-                            }) { Text("Exportar") }
-                            OutlinedButton(onClick = { onDeleteBackup(b) }) { Text("Excluir", color = CrimsonError) }
+                            }, modifier = Modifier.weight(1f)) {
+                                Text("Exportar", maxLines = 1, softWrap = false)
+                            }
+                            CompactOutlinedButton(onClick = { onDeleteBackup(b) }, modifier = Modifier.weight(1f)) {
+                                Text("Excluir", color = CrimsonError, maxLines = 1, softWrap = false)
+                            }
                         }
                     }
                 }
@@ -381,7 +424,7 @@ fun ActivityHistoryScreen(
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("Eventos Registrados (${events.size})", fontWeight = FontWeight.Bold)
-            OutlinedButton(onClick = onClearHistory) { Text("Limpar") }
+            CompactOutlinedButton(onClick = onClearHistory) { Text("Limpar", maxLines = 1, softWrap = false) }
         }
         if (events.isEmpty()) {
             SectionCard { Text("Nenhuma atividade registrada ainda.") }

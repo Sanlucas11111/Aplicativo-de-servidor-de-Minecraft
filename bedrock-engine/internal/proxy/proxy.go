@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bufio"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,6 +36,9 @@ type Config struct {
 	IPCToken            string `json:"ipc_token"`
 	InitialTarget       string `json:"initial_target"`
 	WakeOnPing          bool   `json:"wake_on_ping"`
+	EnableTCP           bool   `json:"enable_tcp"`
+	AdvertisedProtocol  int    `json:"advertised_protocol,omitempty"`
+	AdvertisedVersion   string `json:"advertised_version,omitempty"`
 	MaxRamMB            int    `json:"max_ram_mb"`
 }
 
@@ -80,7 +85,7 @@ func Run(ctx context.Context, cfgPath string) error {
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logger := ipc.NewConsoleLogger()
 	p := newProxyServer(cfg, logger)
 
 	memtune.StartMetricsReporter(ctx, "proxy", 3*time.Second, func() (int, int, string) {
@@ -133,39 +138,71 @@ func (p *proxyServer) targetAddr(target string) string {
 	return p.cfg.LobbyAddr
 }
 
+func isBindRetryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "address already in use") ||
+		strings.Contains(m, "only one usage of each socket address") ||
+		strings.Contains(m, "bind:")
+}
+
 func (p *proxyServer) serve(ctx context.Context) error {
 	bindAddr := net.JoinHostPort(p.cfg.ListenHost, fmt.Sprintf("%d", p.cfg.ExternalPort))
 	udpAddr, err := net.ResolveUDPAddr("udp", bindAddr)
 	if err != nil {
 		return fmt.Errorf("resolve udp bind addr: %w", err)
 	}
-	udpConn, err := net.ListenUDP("udp", udpAddr)
-	if err != nil {
-		return fmt.Errorf("listen udp %s: %w", bindAddr, err)
+	var udpConn *net.UDPConn
+	deadline := time.Now().Add(2500 * time.Millisecond)
+	for {
+		udpConn, err = net.ListenUDP("udp", udpAddr)
+		if err == nil {
+			break
+		}
+		if !isBindRetryable(err) || time.Now().After(deadline) {
+			return fmt.Errorf("listen udp %s: %w", bindAddr, err)
+		}
+		time.Sleep(150 * time.Millisecond)
 	}
 	p.frontendConn = udpConn
 	_ = udpConn.SetReadBuffer(2 * 1024 * 1024)
 	_ = udpConn.SetWriteBuffer(2 * 1024 * 1024)
 
-	tcpLn, err := net.Listen("tcp", bindAddr)
-	if err != nil {
-		_ = udpConn.Close()
-		return fmt.Errorf("listen tcp %s: %w", bindAddr, err)
+	var tcpLn net.Listener
+	if p.cfg.EnableTCP {
+		tcpDeadline := time.Now().Add(2500 * time.Millisecond)
+		for {
+			tcpLn, err = net.Listen("tcp", bindAddr)
+			if err == nil {
+				break
+			}
+			if !isBindRetryable(err) || time.Now().After(tcpDeadline) {
+				_ = udpConn.Close()
+				return fmt.Errorf("listen tcp %s: %w", bindAddr, err)
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+		p.tcpListener = tcpLn
 	}
-	p.tcpListener = tcpLn
 
 	if err := p.startControlHTTP(); err != nil {
 		_ = udpConn.Close()
-		_ = tcpLn.Close()
+		if tcpLn != nil {
+			_ = tcpLn.Close()
+		}
 		return fmt.Errorf("start control http: %w", err)
 	}
 
-	fmt.Printf("[MINEHOST_PROXY_READY] udp_tcp=%s target=%s\n", bindAddr, p.currentTarget())
+	fmt.Printf("[MINEHOST_PROXY_READY] udp=%s tcp_enabled=%v target=%s\n", bindAddr, p.cfg.EnableTCP, p.currentTarget())
 
 	errCh := make(chan error, 2)
 	go p.cleanupLoop(ctx)
 	go func() { errCh <- p.udpReadLoop(ctx) }()
-	go func() { errCh <- p.tcpAcceptLoop(ctx) }()
+	if tcpLn != nil {
+		go func() { errCh <- p.tcpAcceptLoop(ctx) }()
+	}
 
 	select {
 	case <-ctx.Done():
@@ -333,13 +370,13 @@ func (p *proxyServer) forwardStatelessPing(clientAddr *net.UDPAddr, payload []by
 	if err != nil || n <= 0 {
 		return
 	}
-	pong := rewriteRakNetPongPort(resp[:n], p.cfg.ExternalPort)
+	pong := rewriteRakNetPongPort(resp[:n], p.cfg.ExternalPort, p.cfg.AdvertisedProtocol, p.cfg.AdvertisedVersion)
 	_, _ = p.frontendConn.WriteToUDP(pong, clientAddr)
 }
 
-// rewriteRakNetPongPort replaces the advertised IPv4/IPv6 port fields in RakNet Unconnected Pong (0x1c)
-// with the proxy's externalPort so clients always connect through the proxy instead of bypassing it.
-func rewriteRakNetPongPort(pkt []byte, externalPort int) []byte {
+// rewriteRakNetPongPort replaces the advertised IPv4/IPv6 port fields (and optionally protocol/version)
+// in RakNet Unconnected Pong (0x1c) so clients always route through the proxy and see the selected version.
+func rewriteRakNetPongPort(pkt []byte, externalPort int, advProto int, advVer string) []byte {
 	const headerLen = 1 + 8 + 8 + 16 // 0x1c + time + guid + magic = 33 bytes
 	if len(pkt) < headerLen+2 || pkt[0] != 0x1c {
 		return pkt
@@ -351,6 +388,10 @@ func rewriteRakNetPongPort(pkt []byte, externalPort int) []byte {
 	motd := string(pkt[headerLen+2 : headerLen+2+strLen])
 	parts := strings.Split(motd, ";")
 	// Format: MCPE;Name;Proto;Ver;Online;Max;UID;Sub;Mode;NintendoLimited;PortV4;PortV6;
+	if advProto > 0 && advVer != "" && len(parts) >= 4 {
+		parts[2] = strconv.Itoa(advProto)
+		parts[3] = advVer
+	}
 	portStr := fmt.Sprintf("%d", externalPort)
 	if len(parts) >= 12 {
 		parts[10] = portStr
@@ -474,6 +515,15 @@ func (p *proxyServer) tcpAcceptLoop(ctx context.Context) error {
 
 func (p *proxyServer) handleTCPConn(clientConn net.Conn) {
 	defer clientConn.Close()
+	br := bufio.NewReader(clientConn)
+	_ = clientConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	hdr, err := br.Peek(1)
+	_ = clientConn.SetReadDeadline(time.Time{})
+	if err != nil || len(hdr) == 0 || hdr[0] == 0x16 {
+		// Reject HTTPS TLS ClientHello immediately so Bedrock falls back cleanly to plain HTTP /v1/join.
+		return
+	}
+
 	target := p.currentTarget()
 	if target == "lobby" {
 		p.notifyWake(clientConn.RemoteAddr().String(), "tcp_nethernet")
@@ -488,7 +538,7 @@ func (p *proxyServer) handleTCPConn(clientConn net.Conn) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(backendConn, clientConn)
+		_, _ = io.Copy(backendConn, br)
 		if tc, ok := backendConn.(*net.TCPConn); ok {
 			_ = tc.CloseWrite()
 		}

@@ -2,12 +2,15 @@ package engine_test
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,10 +22,12 @@ import (
 	"github.com/sandertv/gophertunnel/minecraft"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
 
+	"minehost/bedrock-engine/internal/bedrocknet"
 	"minehost/bedrock-engine/internal/ipc"
 	"minehost/bedrock-engine/internal/lobby"
 	"minehost/bedrock-engine/internal/mcserver"
 	"minehost/bedrock-engine/internal/mcserver/worldgen"
+	"minehost/bedrock-engine/internal/netdns"
 	"minehost/bedrock-engine/internal/proxy"
 )
 
@@ -42,6 +47,110 @@ func TestNaturalGeneratorDeterministicBySeed(t *testing.T) {
 	}
 	if g1.DefaultSpawn(world.Overworld).Y() < 60 {
 		t.Fatalf("unexpected spawn height: %v", g1.DefaultSpawn(world.Overworld))
+	}
+}
+
+func TestTLSRootPoolAndDefaultTransportConfigured(t *testing.T) {
+	netdns.ConfigureAndroidDNS()
+	if _, err := x509.SystemCertPool(); err != nil {
+		t.Logf("system cert pool unavailable (expected on minimal environments): %v", err)
+	}
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer ts.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(ts.Certificate())
+	tr := netdns.NewHTTPTransport()
+	tr.TLSClientConfig.RootCAs = pool
+	cl := &http.Client{Transport: tr, Timeout: 3 * time.Second}
+	resp, err := cl.Get(ts.URL)
+	if err != nil {
+		t.Fatalf("TLS request through netdns transport failed: %v", err)
+	}
+	_ = resp.Body.Close()
+}
+
+func TestInitWorldCreatesValidLevelDB(t *testing.T) {
+	tmp := t.TempDir()
+	wDir := filepath.Join(tmp, "meu_mundo")
+	cfgPath := filepath.Join(tmp, "init.json")
+	writeJSON(t, cfgPath, mcserver.Config{
+		ServerName:         "Mundo Teste Amigos",
+		WorldDir:           wDir,
+		PlayersDir:         filepath.Join(tmp, "players"),
+		ConfigDir:          filepath.Join(tmp, "config"),
+		GameMode:           "survival",
+		Difficulty:         "normal",
+		WorldType:          "natural",
+		Seed:               "987654",
+		GenerateStructures: true,
+	})
+	if err := mcserver.InitWorld(cfgPath); err != nil {
+		t.Fatalf("InitWorld failed: %v", err)
+	}
+	nameBytes, err := os.ReadFile(filepath.Join(wDir, "levelname.txt"))
+	if err != nil || strings.TrimSpace(string(nameBytes)) != "Mundo Teste Amigos" {
+		t.Fatalf("unexpected levelname.txt: %q err=%v", string(nameBytes), err)
+	}
+	stat, err := os.Stat(filepath.Join(wDir, "level.dat"))
+	if err != nil || stat.Size() == 0 {
+		t.Fatalf("expected non-empty level.dat, err=%v", err)
+	}
+	dbEntries, err := os.ReadDir(filepath.Join(wDir, "db"))
+	if err != nil || len(dbEntries) == 0 {
+		t.Fatalf("expected LevelDB chunk files in db/, err=%v count=%d", err, len(dbEntries))
+	}
+}
+
+func TestMainServerFailsCleanlyOnPortConflictWithoutReady(t *testing.T) {
+	tmp := t.TempDir()
+	busy, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	busyPort := busy.LocalAddr().(*net.UDPAddr).Port
+
+	cfgPath := filepath.Join(tmp, "server.json")
+	writeJSON(t, cfgPath, mcserver.Config{
+		ServerName:  "Conflito Teste",
+		ListenAddr:  fmt.Sprintf("127.0.0.1:%d", busyPort),
+		ControlAddr: fmt.Sprintf("127.0.0.1:%d", freeTCPPort(t)),
+		IPCToken:    "tok",
+		WorldDir:    filepath.Join(tmp, "world"),
+		PlayersDir:  filepath.Join(tmp, "players"),
+		ConfigDir:   filepath.Join(tmp, "config"),
+		PluginsDir:  filepath.Join(tmp, "plugins"),
+		AddonsDir:   filepath.Join(tmp, "addons"),
+		XboxAuth:    false,
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	err = mcserver.Run(ctx, cfgPath)
+	if err == nil {
+		t.Fatal("expected mcserver.Run to return an error when UDP port is busy")
+	}
+}
+
+func TestMultiVersionProtocolResolution(t *testing.T) {
+	world.DefaultBlockRegistry.Finalize()
+
+	native, pN, vN, ramN, err := bedrocknet.ResolveProtocols("1.26.70", world.DefaultBlockRegistry)
+	if err != nil || len(native) != 0 || pN != 2259 || vN != "1.26.70" || ramN != 0 {
+		t.Fatalf("unexpected 1.26.70 resolution: len=%d p=%d v=%s ram=%d err=%v", len(native), pN, vN, ramN, err)
+	}
+
+	v130, p130, vStr130, ram130, err := bedrocknet.ResolveProtocols("1.21.130", world.DefaultBlockRegistry)
+	if err != nil || len(v130) != 1 || p130 != 898 || vStr130 != "1.21.130" || ram130 < 64 {
+		t.Fatalf("unexpected 1.21.130 resolution: len=%d p=%d v=%s ram=%d err=%v", len(v130), p130, vStr130, ram130, err)
+	}
+
+	auto26, pA, _, ramA, err := bedrocknet.ResolveProtocols("auto_1_26", world.DefaultBlockRegistry)
+	if err != nil || len(auto26) < 6 || pA != 2259 || ramA < 120 {
+		t.Fatalf("unexpected auto_1_26 resolution: len=%d p=%d ram=%d err=%v", len(auto26), pA, ramA, err)
 	}
 }
 
@@ -116,6 +225,7 @@ func TestEndToEndProxyLobbyWakeAndTransferToMainServer(t *testing.T) {
 		OrchestratorWakeURL: fmt.Sprintf("http://127.0.0.1:%d/api/v1/wake", orchPort),
 		IPCToken:            token,
 		InitialTarget:       "lobby",
+		EnableTCP:           false,
 	})
 
 	mainCfgPath := filepath.Join(tmp, "server.json")
@@ -163,6 +273,12 @@ func TestEndToEndProxyLobbyWakeAndTransferToMainServer(t *testing.T) {
 		}
 	}()
 	waitForHTTP(t, "http://"+proxyCtrlAddr+"/status", token)
+
+	// Verify EnableTCP=false refuses TCP fast so Bedrock 1.26.70 switches straight to RakNet UDP.
+	if tc, terr := net.DialTimeout("tcp", proxyAddr, 300*time.Millisecond); terr == nil {
+		_ = tc.Close()
+		t.Fatal("expected TCP listener disabled when EnableTCP=false")
+	}
 
 	// 1. Connect real Bedrock client through Proxy while Main Server is OFF
 	dialer := minecraft.Dialer{

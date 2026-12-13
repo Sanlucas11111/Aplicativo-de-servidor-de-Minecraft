@@ -83,6 +83,7 @@ class MineHostApplication : Application() {
             telemetryMonitor = telemetryMonitor,
             tunnelController = tunnelController,
             addonManager = addonManager,
+            backupManager = backupManager,
             activityDao = database.activityEventDao(),
             logger = fileLogger
         )

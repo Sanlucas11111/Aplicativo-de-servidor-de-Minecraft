@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -33,6 +32,7 @@ import (
 	"github.com/sandertv/gophertunnel/minecraft"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
 
+	"minehost/bedrock-engine/internal/bedrocknet"
 	"minehost/bedrock-engine/internal/identity"
 	"minehost/bedrock-engine/internal/ipc"
 	"minehost/bedrock-engine/internal/memtune"
@@ -57,6 +57,7 @@ type Config struct {
 	ShowBossBar          bool     `json:"show_bossbar"`
 	WaitingMessages      []string `json:"waiting_messages"`
 	MaxRamMB             int      `json:"max_ram_mb"`
+	MinecraftVersion     string   `json:"minecraft_version,omitempty"`
 }
 
 type progressPayload struct {
@@ -244,61 +245,71 @@ func Run(ctx context.Context, cfgPath string) error {
 	if cfg.MaxRamMB <= 0 {
 		cfg.MaxRamMB = 44
 	}
+	world.DefaultBlockRegistry.Finalize()
+	acceptedProtos, _, _, ramFloorMB, perr := bedrocknet.ResolveProtocols(cfg.MinecraftVersion, world.DefaultBlockRegistry)
+	if perr != nil {
+		return perr
+	}
+	if ramFloorMB > cfg.MaxRamMB {
+		cfg.MaxRamMB = ramFloorMB
+	}
 	memtune.ApplyFromEnv(cfg.MaxRamMB)
 
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logger := ipc.NewConsoleLogger()
 	httpClient := netdns.NewHTTPClient()
 
 	var mu sync.RWMutex
 	conns := make(map[uuid.UUID]trackedConn)
 
-	conf := server.Config{
-		Log:                logger,
-		Name:               cfg.ServerName,
-		AuthDisabled:       !cfg.XboxAuth,
-		MaxPlayers:         cfg.MaxPlayers,
-		MaxChunkRadius:     4,
-		ReadOnlyWorld:      true,
-		SaveInterval:       -1,
-		DisableResourceBuilding: true,
-		Generator:          func(_ world.Dimension) world.Generator { return newLobbyIslandGenerator() },
-		ShutdownMessage:    chat.Translation{},
+	lc := minecraft.ListenConfig{
+		MaximumPlayers:         cfg.MaxPlayers,
+		AuthenticationDisabled: !cfg.XboxAuth,
+		HTTPClient:             httpClient,
+		AcceptedProtocols:      acceptedProtos,
+		StatusProvider:         minecraft.NewStatusProvider(cfg.ServerName, "MineHost Lobby"),
+		ListenerGroup:          new(minecraft.ListenerGroup),
 	}
-	conf.Listeners = append(conf.Listeners, func(c server.Config) (server.Listener, error) {
-		lc := minecraft.ListenConfig{
-			MaximumPlayers:         c.MaxPlayers,
-			AuthenticationDisabled: c.AuthDisabled,
-			HTTPClient:             httpClient,
-			ErrorLog:               logger,
+	var listeners []server.Listener
+	rak, err := bedrocknet.ListenRakNet(lc, cfg.ListenAddr)
+	if err != nil {
+		if cfg.XboxAuth {
+			return fmt.Errorf("falha ao ativar Xbox Live Auth no Lobby (%v). Verifique a internet ou desative 'Exigir Conta Xbox Live'", err)
 		}
-		nl, err := lc.Listen("raknet", cfg.ListenAddr)
-		if err != nil {
-			return nil, err
-		}
-		return &trackingListener{
-			inner: wrappedNetworkListener{nl},
-			mu:    &mu,
-			conns: conns,
-		}, nil
-	})
+		return fmt.Errorf("falha ao abrir porta UDP do Lobby %s: %w", cfg.ListenAddr, err)
+	}
+	listeners = append(listeners, &trackingListener{inner: rak, mu: &mu, conns: conns})
 	if strings.TrimSpace(cfg.NetherNetAddr) != "" {
 		key, kerr := identity.LoadOrCreateP384(cfg.IdentityKeyPath)
-		if kerr == nil {
-			conf.Listeners = append(conf.Listeners, func(c server.Config) (server.Listener, error) {
-				l, err := (server.NetherNetConfig{
-					Address: cfg.NetherNetAddr,
-					Key:     key,
-					Domain:  "self",
-				}).Listener(c)
-				if err != nil {
-					return nil, err
-				}
-				return &trackingListener{inner: l, mu: &mu, conns: conns}, nil
-			})
+		if kerr != nil {
+			_ = rak.Close()
+			return fmt.Errorf("chave de identidade NetherNet: %w", kerr)
 		}
+		nn, nerr := bedrocknet.ListenNetherNet(lc, cfg.NetherNetAddr, key, logger)
+		if nerr != nil {
+			_ = rak.Close()
+			return nerr
+		}
+		listeners = append(listeners, &trackingListener{inner: nn, mu: &mu, conns: conns})
+	}
+
+	conf := server.Config{
+		Log:                     logger,
+		Name:                    cfg.ServerName,
+		AuthDisabled:            !cfg.XboxAuth,
+		MaxPlayers:              cfg.MaxPlayers,
+		MaxChunkRadius:          4,
+		ReadOnlyWorld:           true,
+		SaveInterval:            -1,
+		DisableResourceBuilding: true,
+		Generator:               func(_ world.Dimension) world.Generator { return newLobbyIslandGenerator() },
+		ShutdownMessage:         chat.Translation{},
+	}
+	for _, l := range listeners {
+		bound := l
+		conf.Listeners = append(conf.Listeners, func(server.Config) (server.Listener, error) { return bound, nil })
 	}
 
 	srv := conf.New()
@@ -352,26 +363,6 @@ func Run(ctx context.Context, cfgPath string) error {
 		fmt.Printf("[MINEHOST_LOBBY_JOIN] player=%s\n", p.Name())
 	}
 	return nil
-}
-
-type wrappedNetworkListener struct {
-	l *minecraft.Listener
-}
-
-func (w wrappedNetworkListener) Accept() (session.Conn, error) {
-	c, err := w.l.Accept()
-	if err != nil {
-		return nil, err
-	}
-	return c.(session.Conn), nil
-}
-
-func (w wrappedNetworkListener) Disconnect(conn session.Conn, reason string) error {
-	return w.l.Disconnect(conn.(*minecraft.Conn), reason)
-}
-
-func (w wrappedNetworkListener) Close() error {
-	return w.l.Close()
 }
 
 func startControlServer(

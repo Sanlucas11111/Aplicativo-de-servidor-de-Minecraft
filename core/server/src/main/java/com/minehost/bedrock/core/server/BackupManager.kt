@@ -85,9 +85,21 @@ class BackupManager(
                 isAutomatic = isAutomatic
             )
             backupDao?.upsert(record.toEntity())
+            if (isAutomatic) {
+                pruneAutoBackups(keep = 5)
+            }
             return record
         } finally {
             staging.deleteRecursively()
+        }
+    }
+
+    suspend fun pruneAutoBackups(keep: Int = 5) {
+        val autos = listDiskBackups().filter { it.fileName.startsWith("auto_") }
+        if (autos.size <= keep) return
+        autos.drop(keep).forEach { old ->
+            File(layout.backupsDir, old.fileName).delete()
+            backupDao?.deleteById(old.id)
         }
     }
 

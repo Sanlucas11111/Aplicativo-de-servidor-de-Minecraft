@@ -31,6 +31,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.minehost.bedrock.core.model.AddonPackInfo
 import com.minehost.bedrock.core.model.DifficultyOption
@@ -40,10 +43,15 @@ import com.minehost.bedrock.core.model.ServerProfile
 import com.minehost.bedrock.core.model.WorldSummary
 import com.minehost.bedrock.core.model.WorldType
 import com.minehost.bedrock.core.server.OnlineAddonHit
+import com.minehost.bedrock.ui.components.CompactButton
+import com.minehost.bedrock.ui.components.CompactOutlinedButton
 import com.minehost.bedrock.ui.components.SectionCard
+import com.minehost.bedrock.ui.components.TutorialAccordionCard
 import com.minehost.bedrock.ui.components.formatBytes
+import com.minehost.bedrock.ui.components.stripMinecraftCodes
 import com.minehost.bedrock.ui.theme.CrimsonError
 import com.minehost.bedrock.ui.theme.EmeraldPrimary
+import kotlin.random.Random
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -51,7 +59,7 @@ fun WorldsScreen(
     profile: ServerProfile,
     worlds: List<WorldSummary>,
     onSaveProfile: (ServerProfile) -> Unit,
-    onCreateWorld: (String, String) -> Unit,
+    onCreateWorld: (ServerProfile, String) -> Unit,
     onActivateWorld: (String) -> Unit,
     onDeleteWorld: (String) -> Unit,
     onImportWorld: (Uri, String) -> Unit,
@@ -65,6 +73,15 @@ fun WorldsScreen(
     var rules by remember(profile.id) { mutableStateOf(profile.gamerules) }
     var newWorldName by remember { mutableStateOf("") }
     var exportFolder by remember { mutableStateOf(profile.activeWorldFolder) }
+
+    val draftProfile = profile.copy(
+        seed = seed,
+        gamemode = gamemode,
+        difficulty = difficulty,
+        worldType = worldType,
+        generateStructures = structures,
+        gamerules = rules
+    )
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -84,7 +101,22 @@ fun WorldsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        TutorialAccordionCard(
+            title = "Tutorial: Como criar ou colocar seu mundo do Minecraft aqui",
+            steps = listOf(
+                "Para criar um mundo novo do zero: escolha a Seed, Tipo, Modo e Dificuldade abaixo, digite o nome e toque em 'Criar'. O aplicativo já gera o mapa (level.dat) pronto para jogar.",
+                "Para colocar um mundo que você já tem no Minecraft do celular: no Minecraft vá em Editar Mundo -> Exportar Mundo (ou use o gerenciador de arquivos na pasta games/com.mojang/minecraftWorlds e compacte os arquivos level.dat + pasta db em .zip).",
+                "Toque no botão 'Importar Mundo (.mcworld / .zip)' abaixo e selecione o arquivo. Depois toque em 'Usar' no mundo importado.",
+                "Dica PC -> Celular: você também pode criar e testar mundos no computador pelo 'Rodar-MineHost-No-PC.bat', clicar em 'Baixar .mcworld' e importar aqui."
+            )
+        )
+
         SectionCard(title = "Configurações do Mundo e Gamerules") {
+            Text(
+                "Versão alvo do servidor: ${profile.minecraftVersion.displayName}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             OutlinedTextField(
                 value = seed,
                 onValueChange = { seed = it },
@@ -92,6 +124,23 @@ fun WorldsScreen(
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
             )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    "Ilha Survival" to "1029384756",
+                    "Vila Costeira" to "-88442211",
+                    "Picos Nevados" to "77331199",
+                    "Planície" to "8675309",
+                    "Aleatória" to Random.nextInt(100000, 9999999).toString()
+                ).forEach { (label, valSeed) ->
+                    CompactOutlinedButton(onClick = { seed = valSeed }) {
+                        Text(label, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+
             Text("Modo de Jogo Padrão")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GameModeOption.entries.forEach { gm ->
@@ -119,18 +168,7 @@ fun WorldsScreen(
             SwitchRow("Mostrar Coordenadas", rules.showCoordinates) { rules = rules.copy(showCoordinates = it) }
 
             Button(
-                onClick = {
-                    onSaveProfile(
-                        profile.copy(
-                            seed = seed,
-                            gamemode = gamemode,
-                            difficulty = difficulty,
-                            worldType = worldType,
-                            generateStructures = structures,
-                            gamerules = rules
-                        )
-                    )
-                },
+                onClick = { onSaveProfile(draftProfile) },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Salvar Regras do Mundo") }
         }
@@ -145,12 +183,13 @@ fun WorldsScreen(
                     singleLine = true
                 )
                 Spacer(Modifier.width(8.dp))
-                Button(onClick = {
-                    if (newWorldName.isNotBlank()) {
-                        onCreateWorld(newWorldName, seed)
+                CompactButton(onClick = {
+                    val trimmed = newWorldName.trim()
+                    if (trimmed.isNotEmpty()) {
+                        onCreateWorld(draftProfile, trimmed)
                         newWorldName = ""
                     }
-                }) { Text("Criar") }
+                }) { Text("Criar", maxLines = 1, softWrap = false) }
             }
             OutlinedButton(
                 onClick = { importLauncher.launch("*/*") },
@@ -160,28 +199,67 @@ fun WorldsScreen(
 
         SectionCard(title = "Mundos no Aparelho (${worlds.size})") {
             worlds.forEach { w ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(w.displayName, style = MaterialTheme.typography.titleSmall)
-                        Text("Pasta: ${w.folderName} • ${formatBytes(w.sizeBytes)}", style = MaterialTheme.typography.bodySmall)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = stripMinecraftCodes(w.displayName),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
                         if (w.isActive) {
-                            Text("Ativo", color = EmeraldPrimary, modifier = Modifier.align(Alignment.CenterVertically))
-                        } else {
-                            OutlinedButton(onClick = { onActivateWorld(w.folderName) }) { Text("Usar") }
-                            OutlinedButton(onClick = { onDeleteWorld(w.folderName) }) {
-                                Text("Excluir", color = CrimsonError)
-                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Ativo",
+                                color = EmeraldPrimary,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
-                        OutlinedButton(onClick = {
-                            exportFolder = w.folderName
-                            exportLauncher.launch("${w.folderName}.mcworld")
-                        }) { Text("Exportar") }
+                    }
+                    Text(
+                        "Pasta: ${w.folderName} • ${formatBytes(w.sizeBytes)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (!w.isActive) {
+                            CompactOutlinedButton(
+                                onClick = { onActivateWorld(w.folderName) },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Usar", maxLines = 1, softWrap = false) }
+                        }
+                        CompactOutlinedButton(
+                            onClick = {
+                                exportFolder = w.folderName
+                                exportLauncher.launch("${w.folderName}.mcworld")
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Exportar", maxLines = 1, softWrap = false) }
+                        if (!w.isActive && w.folderName != "world") {
+                            CompactOutlinedButton(
+                                onClick = { onDeleteWorld(w.folderName) },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Excluir", color = CrimsonError, maxLines = 1, softWrap = false) }
+                        }
                     }
                 }
             }
@@ -204,7 +282,7 @@ fun AddonsPluginsScreen(
     onSaveCurseForgeKey: (String) -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Plugins Amigos", "Addons Instalados", "Catálogo Online")
+    val tabs = listOf("Plugins", "Addons", "Catálogo")
 
     val importPackLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -215,7 +293,11 @@ fun AddonsPluginsScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         TabRow(selectedTabIndex = selectedTab) {
             tabs.forEachIndexed { idx, title ->
-                Tab(selected = selectedTab == idx, onClick = { selectedTab = idx }, text = { Text(title) })
+                Tab(
+                    selected = selectedTab == idx,
+                    onClick = { selectedTab = idx },
+                    text = { Text(title, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                )
             }
         }
 
@@ -272,24 +354,39 @@ fun AddonsPluginsScreen(
                             Text("Nenhum addon/textura instalado.", style = MaterialTheme.typography.bodySmall)
                         } else {
                             addons.forEach { a ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("${a.name} v${a.version}", style = MaterialTheme.typography.titleSmall)
-                                        Text(
-                                            "Tipo: ${a.type} • ${formatBytes(a.sizeBytes)} • Deps: ${a.dependencies.size}",
-                                            style = MaterialTheme.typography.bodySmall
-                                        )
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        OutlinedButton(onClick = { onToggleAddon(a) }) {
-                                            Text(if (a.enabled) "Desativar" else "Ativar")
+                                    Text(
+                                        "${stripMinecraftCodes(a.name)} v${a.version}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "Tipo: ${a.type} • ${formatBytes(a.sizeBytes)} • Deps: ${a.dependencies.size}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CompactOutlinedButton(
+                                            onClick = { onToggleAddon(a) },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text(if (a.enabled) "Desativar" else "Ativar", maxLines = 1, softWrap = false)
                                         }
-                                        OutlinedButton(onClick = { onDeleteAddon(a) }) {
-                                            Text("Remover", color = CrimsonError)
+                                        CompactOutlinedButton(
+                                            onClick = { onDeleteAddon(a) },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("Remover", color = CrimsonError, maxLines = 1, softWrap = false)
                                         }
                                     }
                                 }
@@ -317,7 +414,9 @@ fun AddonsPluginsScreen(
                                     singleLine = true
                                 )
                                 Spacer(Modifier.width(8.dp))
-                                OutlinedButton(onClick = { onSaveCurseForgeKey(cfKeyInput) }) { Text("Salvar") }
+                                CompactOutlinedButton(onClick = { onSaveCurseForgeKey(cfKeyInput) }) {
+                                    Text("Salvar", maxLines = 1, softWrap = false)
+                                }
                             }
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -329,7 +428,9 @@ fun AddonsPluginsScreen(
                                 singleLine = true
                             )
                             Spacer(Modifier.width(8.dp))
-                            Button(onClick = { onSearchOnline(query, source) }) { Text("Buscar") }
+                            CompactButton(onClick = { onSearchOnline(query, source) }) {
+                                Text("Buscar", maxLines = 1, softWrap = false)
+                            }
                         }
                     }
 
@@ -343,7 +444,7 @@ fun AddonsPluginsScreen(
                                 }
                             } else {
                                 Text(
-                                    "Para mods/addons do CurseForge que restringem download direto pela API, baixe o .mcpack e importe na aba 'Addons Instalados'.",
+                                    "Para mods/addons do CurseForge que restringem download direto pela API, baixe o .mcpack e importe na aba 'Addons'.",
                                     style = MaterialTheme.typography.labelSmall
                                 )
                             }

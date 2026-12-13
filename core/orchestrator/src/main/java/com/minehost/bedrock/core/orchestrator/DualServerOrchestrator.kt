@@ -21,6 +21,7 @@ import com.minehost.bedrock.core.runtime.HardwareTelemetryMonitor
 import com.minehost.bedrock.core.runtime.ManagedProcess
 import com.minehost.bedrock.core.runtime.NativeBinaryLocator
 import com.minehost.bedrock.core.server.AddonAndPluginManager
+import com.minehost.bedrock.core.server.BackupManager
 import com.minehost.bedrock.core.server.ServerStorageLayout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,7 +67,8 @@ class DualServerOrchestrator(
     private val tunnelController: TunnelController,
     private val addonManager: AddonAndPluginManager,
     private val activityDao: ActivityEventDao,
-    private val logger: FileLogger
+    private val logger: FileLogger,
+    private val backupManager: BackupManager? = null
 ) {
     companion object {
         private const val PROXY_CTRL_ADDR = "127.0.0.1:28990"
@@ -102,8 +104,14 @@ class DualServerOrchestrator(
     private var hostingStartedAtMs: Long = 0L
     private var mainStartedAtMs: Long = 0L
     private var lastIdleStartMs: Long = 0L
+    @Volatile
     private var lastPhasePercentSent = -1
+
+    @Volatile
     private var lastScheduledRestartAtMs: Long = 0L
+
+    @Volatile
+    private var lastMainFatalLine: String? = null
 
     fun updateActiveSettings(
         profile: ServerProfile,
@@ -192,6 +200,7 @@ class DualServerOrchestrator(
         layout.ensureDirectories()
         explicitMainStop.set(false)
         lastPhasePercentSent = -1
+        lastMainFatalLine = null
         lastIdleStartMs = 0L
         mainStartedAtMs = System.currentTimeMillis()
         lastScheduledRestartAtMs = mainStartedAtMs
@@ -241,9 +250,10 @@ class DualServerOrchestrator(
                 natural_regeneration = profile.gamerules.naturalRegeneration,
                 show_coordinates = profile.gamerules.showCoordinates
             ),
-            max_ram_mb = profile.ramLimitMb
+            max_ram_mb = profile.ramLimitMb,
+            minecraft_version = profile.minecraftVersion.wireValue
         )
-        cfgFile.writeText(json.encodeToString(wire))
+        cfgFile.writeText(json.encodeToString(wire), Charsets.UTF_8)
 
         mainProcess.start(
             binary = bin,
@@ -256,19 +266,26 @@ class DualServerOrchestrator(
             },
             onExit = { code ->
                 val wasExplicit = explicitMainStop.getAndSet(false)
+                val fatalDetail = lastMainFatalLine
+                val errSummary = when {
+                    !wasExplicit && code != 0 && !fatalDetail.isNullOrBlank() -> fatalDetail
+                    !wasExplicit && code != 0 -> "Servidor encerrado com erro ($code). Veja o Console."
+                    else -> null
+                }
                 _snapshot.update {
                     it.copy(
                         mainState = if (!wasExplicit && code != 0) ProcessState.ERROR else ProcessState.STOPPED,
                         mainPlayers = emptyList(),
-                        mainBootPhase = if (!wasExplicit && code != 0) "Encerrado com erro ($code)" else "Desligado",
+                        mainBootPhase = if (!wasExplicit && code != 0) "Erro ($code)" else "Desligado",
                         mainBootPercent = 0,
-                        proxyTarget = ProxyTarget.LOBBY
+                        proxyTarget = ProxyTarget.LOBBY,
+                        lastError = errSummary ?: it.lastError
                     )
                 }
                 scope.launch {
                     postLocalJson("http://$PROXY_CTRL_ADDR/route", """{"target":"lobby"}""")
                     if (!wasExplicit && code != 0) {
-                        recordEvent("CRASH", "Servidor Principal caiu (código $code)", "Verifique o console/logs.", isWarning = true)
+                        recordEvent("CRASH", "Servidor Principal caiu (código $code)", fatalDetail ?: "Verifique o console/logs.", isWarning = true)
                         if (activePolicy.autoRestartOnCrash && _snapshot.value.hostingActive) {
                             delay(2500)
                             startMainServer("Auto-Recuperação pós-falha")
@@ -280,6 +297,9 @@ class DualServerOrchestrator(
     }
 
     private fun handleMainStdoutLine(line: String) {
+        if (line.startsWith("[MINEHOST_FATAL]") || line.contains("[ERRO]") || line.contains("level=ERROR")) {
+            lastMainFatalLine = line.removePrefix("[MINEHOST_FATAL]").trim()
+        }
         if (line.startsWith("[MINEHOST_PHASE] ")) {
             val parts = line.removePrefix("[MINEHOST_PHASE] ").trim().split(" ", limit = 2)
             val pct = parts.firstOrNull()?.toIntOrNull() ?: 25
@@ -352,6 +372,16 @@ class DualServerOrchestrator(
         postLocalJson("http://$MAIN_CTRL_ADDR/graceful-stop", "{}")
         delay(1200)
         mainProcess.stopSync(timeoutSeconds = 6)
+        if (activePolicy.autoBackupOnStop) {
+            val bm = backupManager
+            val wDir = layout.resolveWorldDir(activeProfile.activeWorldFolder)
+            if (bm != null && wDir.exists() && (wDir.listFiles()?.isNotEmpty() == true)) {
+                runCatching {
+                    val rec = bm.createBackup(activeProfile.activeWorldFolder, isAutomatic = true)
+                    recordEvent("BACKUP", "Backup Automático ao Desligar", "${rec.fileName} (${rec.sizeBytes / 1024} KB)")
+                }
+            }
+        }
         _snapshot.update {
             it.copy(
                 mainState = ProcessState.STOPPED,
@@ -432,9 +462,10 @@ class DualServerOrchestrator(
             initial_bossbar_text = lobby.initialBossBarText,
             show_bossbar = lobby.showBossBar,
             waiting_messages = lobby.waitingMessages,
-            max_ram_mb = 44
+            max_ram_mb = 44,
+            minecraft_version = profile.minecraftVersion.wireValue
         )
-        cfgFile.writeText(json.encodeToString(wire))
+        cfgFile.writeText(json.encodeToString(wire), Charsets.UTF_8)
         lobbyProcess.start(
             binary = bin,
             args = listOf("lobby", "--config", cfgFile.absolutePath),
@@ -472,9 +503,12 @@ class DualServerOrchestrator(
             ipc_token = ipcToken,
             initial_target = initialTarget,
             wake_on_ping = policy.wakeOnPing,
+            enable_tcp = profile.transportMode != TransportMode.RAKNET,
+            advertised_protocol = profile.minecraftVersion.protocolId,
+            advertised_version = profile.minecraftVersion.advertisedVersion,
             max_ram_mb = 28
         )
-        cfgFile.writeText(json.encodeToString(wire))
+        cfgFile.writeText(json.encodeToString(wire), Charsets.UTF_8)
         proxyProcess.start(
             binary = bin,
             args = listOf("proxy", "--config", cfgFile.absolutePath),
@@ -509,10 +543,9 @@ class DualServerOrchestrator(
                 launch {
                     client.use { sock ->
                         sock.soTimeout = 2500
-                        val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                        val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
                         val requestLine = reader.readLine() ?: return@use
                         var tokenHeader = ""
-                        var contentLen = 0
                         while (true) {
                             val h = reader.readLine() ?: break
                             if (h.isBlank()) break
@@ -521,12 +554,7 @@ class DualServerOrchestrator(
                                 val k = h.substring(0, idx).trim()
                                 val v = h.substring(idx + 1).trim()
                                 if (k.equals("X-MineHost-Token", ignoreCase = true)) tokenHeader = v
-                                if (k.equals("Content-Length", ignoreCase = true)) contentLen = v.toIntOrNull() ?: 0
                             }
-                        }
-                        if (contentLen > 0) {
-                            val chars = CharArray(contentLen.coerceAtMost(8192))
-                            reader.read(chars)
                         }
                         val resp = if (tokenHeader != ipcToken) {
                             "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n"
@@ -536,7 +564,7 @@ class DualServerOrchestrator(
                         } else {
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}"
                         }
-                        sock.getOutputStream().write(resp.toByteArray())
+                        sock.getOutputStream().write(resp.toByteArray(Charsets.UTF_8))
                         sock.getOutputStream().flush()
                     }
                 }
@@ -631,7 +659,7 @@ class DualServerOrchestrator(
                 setRequestProperty("X-MineHost-Token", ipcToken)
             }
             if (conn.responseCode !in 200..299) return@runCatching emptyList()
-            val text = conn.inputStream.bufferedReader().use { it.readText() }
+            val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             val obj = json.parseToJsonElement(text).jsonObject
             obj[arrayKey]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
         }.getOrDefault(emptyList())
@@ -644,12 +672,81 @@ class DualServerOrchestrator(
                 doOutput = true
                 connectTimeout = 1500
                 readTimeout = 1500
-                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 setRequestProperty("X-MineHost-Token", ipcToken)
             }
-            conn.outputStream.use { it.write(body.toByteArray()) }
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             conn.responseCode in 200..299
         }.getOrDefault(false)
+    }
+
+    suspend fun initializeWorldOnDisk(profile: ServerProfile, targetWorldFolder: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val bin = locator.engineBinary()
+                    ?: error("Motor nativo libminehost_engine.so não encontrado.")
+                layout.ensureDirectories()
+                val cfgFile = File(layout.serverDir, "world_init.json")
+                val wire = ServerWireConfig(
+                    server_name = profile.motd.ifBlank { profile.name },
+                    listen_addr = "127.0.0.1:${profile.mainPort}",
+                    control_addr = MAIN_CTRL_ADDR,
+                    ipc_token = ipcToken,
+                    world_dir = layout.resolveWorldDir(targetWorldFolder).absolutePath,
+                    players_dir = layout.playersDir.absolutePath,
+                    config_dir = layout.configDir.absolutePath,
+                    plugins_dir = layout.pluginsDir.absolutePath,
+                    addons_dir = layout.addonsDir.absolutePath,
+                    max_players = profile.maxPlayers,
+                    chunk_radius = profile.chunkRadius,
+                    xbox_auth = false,
+                    gamemode = profile.gamemode.wireValue,
+                    difficulty = profile.difficulty.wireValue,
+                    world_type = profile.worldType.wireValue,
+                    seed = profile.seed,
+                    generate_structures = profile.generateStructures,
+                    gamerules = GamerulesWire(
+                        pvp = profile.gamerules.pvp,
+                        keep_inventory = profile.gamerules.keepInventory,
+                        do_daylight_cycle = profile.gamerules.doDaylightCycle,
+                        do_weather_cycle = profile.gamerules.doWeatherCycle,
+                        mob_griefing = profile.gamerules.mobGriefing,
+                        natural_regeneration = profile.gamerules.naturalRegeneration,
+                        show_coordinates = profile.gamerules.showCoordinates
+                    ),
+                    max_ram_mb = 256,
+                    minecraft_version = profile.minecraftVersion.wireValue
+                )
+                cfgFile.writeText(json.encodeToString(wire), Charsets.UTF_8)
+                val proc = ProcessBuilder(bin.absolutePath, "init-world", "--config", cfgFile.absolutePath).apply {
+                    directory(layout.rootDir)
+                    redirectErrorStream(true)
+                    environment()["HOME"] = layout.rootDir.absolutePath
+                    environment()["MINEHOST_MAX_RAM_MB"] = "256"
+                    environment()["GOGC"] = "75"
+                }.start()
+                val out = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val finished = proc.waitFor(25, java.util.concurrent.TimeUnit.SECONDS)
+                if (!finished) {
+                    proc.destroyForcibly()
+                    error("Tempo esgotado ao gerar mundo LevelDB.")
+                }
+                if (proc.exitValue() != 0) {
+                    error("init-world falhou (${proc.exitValue()}): ${out.takeLast(300)}")
+                }
+            }
+        }
+
+    suspend fun restartProxyOnPortChange(profile: ServerProfile) = lifecycleMutex.withLock {
+        if (!_snapshot.value.hostingActive) return@withLock
+        val bin = locator.engineBinary() ?: return@withLock
+        activeProfile = profile
+        val tgt = if (_snapshot.value.mainState == ProcessState.ONLINE) "main" else "lobby"
+        proxyProcess.stopSync(4)
+        startProxyInternal(bin, profile, activePolicy, tgt)
+        waitForLocalHttp("http://$PROXY_CTRL_ADDR/status", 8_000)
+        tunnelController.start(preferences.currentTunnel(), profile.externalPort)
+        recordEvent("PORT", "Porta Fixa Atualizada (${profile.externalPort})", "Proxy e túnel atualizados para porta ${profile.externalPort}.")
     }
 
     private suspend fun waitForLocalHttp(urlStr: String, timeoutMs: Long): Boolean = withContext(Dispatchers.IO) {

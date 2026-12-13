@@ -25,13 +25,14 @@ import (
 	"github.com/df-mc/dragonfly/server/item"
 	"github.com/df-mc/dragonfly/server/player"
 	"github.com/df-mc/dragonfly/server/player/chat"
-	"github.com/df-mc/dragonfly/server/session"
+	"github.com/df-mc/dragonfly/server/player/playerdb"
 	"github.com/df-mc/dragonfly/server/world"
 	"github.com/df-mc/dragonfly/server/world/mcdb"
 	"github.com/go-gl/mathgl/mgl64"
 	"github.com/sandertv/gophertunnel/minecraft"
 	"github.com/sandertv/gophertunnel/minecraft/resource"
 
+	"minehost/bedrock-engine/internal/bedrocknet"
 	"minehost/bedrock-engine/internal/identity"
 	"minehost/bedrock-engine/internal/ipc"
 	"minehost/bedrock-engine/internal/memtune"
@@ -77,6 +78,7 @@ type Config struct {
 	ResourcesRequired  bool      `json:"resources_required"`
 	Gamerules          Gamerules `json:"gamerules"`
 	MaxRamMB           int       `json:"max_ram_mb"`
+	MinecraftVersion   string    `json:"minecraft_version,omitempty"`
 }
 
 type mainPlayerHandler struct {
@@ -187,10 +189,6 @@ func Run(ctx context.Context, cfgPath string) error {
 		return fmt.Errorf("decode server config: %w", err)
 	}
 	applyDefaults(&cfg)
-	memtune.ApplyFromEnv(cfg.MaxRamMB)
-
-	ctx, stopSig := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
-	defer stopSig()
 
 	fmt.Println("[MINEHOST_PHASE] 15 PREPARING_ENV")
 	_ = os.MkdirAll(cfg.WorldDir, 0755)
@@ -199,13 +197,34 @@ func Run(ctx context.Context, cfgPath string) error {
 	_ = os.MkdirAll(cfg.PluginsDir, 0755)
 	_ = os.MkdirAll(filepath.Join(cfg.AddonsDir, "resource_packs"), 0755)
 
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logger := ipc.NewConsoleLogger()
 	httpClient := netdns.NewHTTPClient()
 
+	world.DefaultBlockRegistry.Finalize()
+	acceptedProtos, _, _, ramFloorMB, perr := bedrocknet.ResolveProtocols(cfg.MinecraftVersion, world.DefaultBlockRegistry)
+	if perr != nil {
+		return perr
+	}
+	if ramFloorMB > cfg.MaxRamMB {
+		cfg.MaxRamMB = ramFloorMB
+	}
+	memtune.ApplyFromEnv(cfg.MaxRamMB)
+
+	ctx, stopSig := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	defer stopSig()
+
 	fmt.Println("[MINEHOST_PHASE] 45 LOADING_WORLD")
+	if _, err := os.Stat(filepath.Join(cfg.WorldDir, "levelname.txt")); os.IsNotExist(err) {
+		_ = os.WriteFile(filepath.Join(cfg.WorldDir, "levelname.txt"), []byte(cfg.ServerName), 0644)
+	}
 	worldProv, err := mcdb.Config{Log: logger}.Open(cfg.WorldDir)
 	if err != nil {
-		return fmt.Errorf("open world provider: %w", err)
+		return fmt.Errorf("abrir mundo em %s: %w", cfg.WorldDir, err)
+	}
+	playerProv, err := playerdb.NewProvider(cfg.PlayersDir)
+	if err != nil {
+		_ = worldProv.Close()
+		return fmt.Errorf("abrir dados dos jogadores: %w", err)
 	}
 	seedInt := worldgen.ParseSeed(cfg.Seed)
 	gen := worldgen.New(seedInt, cfg.WorldType, cfg.GenerateStructures)
@@ -217,6 +236,50 @@ func Run(ctx context.Context, cfgPath string) error {
 	friendsMgr := plugins.NewFriendsManager(cfg.PluginsDir, pluginSettings)
 
 	fmt.Println("[MINEHOST_PHASE] 90 BINDING_NETWORK")
+	// Bind listeners BEFORE conf.New(): dragonfly only logs listener errors, which previously
+	// produced a fake "ready" server that nobody could join.
+	lc := minecraft.ListenConfig{
+		MaximumPlayers:         cfg.MaxPlayers,
+		AuthenticationDisabled: !cfg.XboxAuth,
+		ResourcePacks:          packs,
+		TexturePacksRequired:   cfg.ResourcesRequired,
+		Allow:                  store.Allow,
+		HTTPClient:             httpClient,
+		AcceptedProtocols:      acceptedProtos,
+		StatusProvider:         minecraft.NewStatusProvider(cfg.ServerName, "MineHost Bedrock"),
+		ListenerGroup:          new(minecraft.ListenerGroup),
+	}
+	var listeners []server.Listener
+	closeAll := func() {
+		for _, l := range listeners {
+			_ = l.Close()
+		}
+		_ = playerProv.Close()
+		_ = worldProv.Close()
+	}
+	rak, err := bedrocknet.ListenRakNet(lc, cfg.ListenAddr)
+	if err != nil {
+		closeAll()
+		if cfg.XboxAuth {
+			return fmt.Errorf("falha ao ativar Xbox Live Auth (%v). Verifique a internet ou desative 'Exigir Conta Xbox Live' para jogar offline/LAN", err)
+		}
+		return fmt.Errorf("falha ao abrir porta UDP %s: %w", cfg.ListenAddr, err)
+	}
+	listeners = append(listeners, rak)
+	if strings.TrimSpace(cfg.NetherNetAddr) != "" {
+		key, kerr := identity.LoadOrCreateP384(cfg.IdentityKeyPath)
+		if kerr != nil {
+			closeAll()
+			return fmt.Errorf("chave de identidade NetherNet: %w", kerr)
+		}
+		nn, nerr := bedrocknet.ListenNetherNet(lc, cfg.NetherNetAddr, key, logger)
+		if nerr != nil {
+			closeAll()
+			return nerr
+		}
+		listeners = append(listeners, nn)
+	}
+
 	conf := server.Config{
 		Log:                     logger,
 		Name:                    cfg.ServerName,
@@ -230,36 +293,13 @@ func Run(ctx context.Context, cfgPath string) error {
 		JoinMessage:             chat.MessageJoin,
 		QuitMessage:             chat.MessageQuit,
 		WorldProvider:           worldProv,
+		PlayerProvider:          playerProv,
 		SaveInterval:            2 * time.Minute,
 		Generator:               func(_ world.Dimension) world.Generator { return gen },
 	}
-	conf.Listeners = append(conf.Listeners, func(c server.Config) (server.Listener, error) {
-		lc := minecraft.ListenConfig{
-			MaximumPlayers:         c.MaxPlayers,
-			AuthenticationDisabled: c.AuthDisabled,
-			ResourcePacks:          c.Resources,
-			TexturePacksRequired:   c.ResourcesRequired,
-			Allow:                  c.Allower.Allow,
-			HTTPClient:             httpClient,
-			ErrorLog:               logger,
-		}
-		nl, err := lc.Listen("raknet", cfg.ListenAddr)
-		if err != nil {
-			return nil, err
-		}
-		return wrappedNetListener{nl}, nil
-	})
-	if strings.TrimSpace(cfg.NetherNetAddr) != "" {
-		key, kerr := identity.LoadOrCreateP384(cfg.IdentityKeyPath)
-		if kerr == nil {
-			conf.Listeners = append(conf.Listeners, func(c server.Config) (server.Listener, error) {
-				return (server.NetherNetConfig{
-					Address: cfg.NetherNetAddr,
-					Key:     key,
-					Domain:  "self",
-				}).Listener(c)
-			})
-		}
+	for _, l := range listeners {
+		bound := l
+		conf.Listeners = append(conf.Listeners, func(server.Config) (server.Listener, error) { return bound, nil })
 	}
 
 	srv := conf.New()
@@ -333,26 +373,6 @@ func Run(ctx context.Context, cfgPath string) error {
 		fmt.Printf("[MINEHOST_PLAYER_JOIN] player=%s\n", p.Name())
 	}
 	return nil
-}
-
-type wrappedNetListener struct {
-	l *minecraft.Listener
-}
-
-func (w wrappedNetListener) Accept() (session.Conn, error) {
-	c, err := w.l.Accept()
-	if err != nil {
-		return nil, err
-	}
-	return c.(session.Conn), nil
-}
-
-func (w wrappedNetListener) Disconnect(conn session.Conn, reason string) error {
-	return w.l.Disconnect(conn.(*minecraft.Conn), reason)
-}
-
-func (w wrappedNetListener) Close() error {
-	return w.l.Close()
 }
 
 func startMainControlServer(
