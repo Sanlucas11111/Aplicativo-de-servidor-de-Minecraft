@@ -1149,6 +1149,19 @@ func (m *Manager) routes() http.Handler {
 			}
 			_ = rc.Close()
 		}
+		// Flatten if archive had a single top-level directory containing level.dat or db/
+		if items, rerr := os.ReadDir(targetDir); rerr == nil && len(items) == 1 && items[0].IsDir() {
+			if _, lerr := os.Stat(filepath.Join(targetDir, "level.dat")); os.IsNotExist(lerr) {
+				nested := filepath.Join(targetDir, items[0].Name())
+				if sub, serr := os.ReadDir(nested); serr == nil {
+					for _, e := range sub {
+						_ = os.Rename(filepath.Join(nested, e.Name()), filepath.Join(targetDir, e.Name()))
+					}
+					_ = os.RemoveAll(nested)
+				}
+			}
+		}
+		_ = mcserver.SanitizeLevelDat(targetDir)
 		ipc.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "folder": folder})
 	})
 	return mux

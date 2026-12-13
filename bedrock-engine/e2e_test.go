@@ -18,6 +18,8 @@ import (
 
 	"github.com/df-mc/dragonfly/server/world"
 	"github.com/df-mc/dragonfly/server/world/chunk"
+	"github.com/df-mc/dragonfly/server/world/mcdb"
+	"github.com/df-mc/dragonfly/server/world/mcdb/leveldat"
 	"github.com/google/uuid"
 	"github.com/sandertv/gophertunnel/minecraft"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
@@ -102,6 +104,51 @@ func TestInitWorldCreatesValidLevelDB(t *testing.T) {
 	if err != nil || len(dbEntries) == 0 {
 		t.Fatalf("expected LevelDB chunk files in db/, err=%v count=%d", err, len(dbEntries))
 	}
+}
+
+func TestSanitizeLevelDatStripsUnknownTags(t *testing.T) {
+	tmp := t.TempDir()
+	wDir := filepath.Join(tmp, "imported")
+	cfgPath := filepath.Join(tmp, "init.json")
+	writeJSON(t, cfgPath, mcserver.Config{
+		ServerName: "Importado",
+		WorldDir:   wDir,
+		PlayersDir: filepath.Join(tmp, "players"),
+		ConfigDir:  filepath.Join(tmp, "config"),
+		WorldType:  "flat",
+		Seed:       "123",
+	})
+	if err := mcserver.InitWorld(cfgPath); err != nil {
+		t.Fatalf("InitWorld failed: %v", err)
+	}
+
+	// Inject unknown Bedrock Editor / newer client tags into level.dat
+	ldPath := filepath.Join(wDir, "level.dat")
+	ld, err := leveldat.ReadFile(ldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := ld.Unmarshal(&raw); err != nil {
+		t.Fatal(err)
+	}
+	raw[".editorLevelMigrationVersion"] = int32(2)
+	raw["someFutureTag"] = "future"
+	if err := ld.Marshal(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := ld.WriteFile(ldPath); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := mcserver.SanitizeLevelDat(wDir); err != nil {
+		t.Fatalf("SanitizeLevelDat failed: %v", err)
+	}
+	db, err := mcdb.Config{}.Open(wDir)
+	if err != nil {
+		t.Fatalf("mcdb.Open after sanitize failed: %v", err)
+	}
+	_ = db.Close()
 }
 
 func TestMainServerFailsCleanlyOnPortConflictWithoutReady(t *testing.T) {

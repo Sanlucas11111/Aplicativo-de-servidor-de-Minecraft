@@ -217,6 +217,9 @@ func Run(ctx context.Context, cfgPath string) error {
 	if _, err := os.Stat(filepath.Join(cfg.WorldDir, "levelname.txt")); os.IsNotExist(err) {
 		_ = os.WriteFile(filepath.Join(cfg.WorldDir, "levelname.txt"), []byte(cfg.ServerName), 0644)
 	}
+	if serr := SanitizeLevelDat(cfg.WorldDir); serr != nil {
+		logger.Warn("aviso ao sanitizar level.dat", "err", serr)
+	}
 	worldProv, err := mcdb.Config{Log: logger}.Open(cfg.WorldDir)
 	if err != nil {
 		return fmt.Errorf("abrir mundo em %s: %w", cfg.WorldDir, err)
