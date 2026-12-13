@@ -1,0 +1,3 @@
+-keepattributes Signature,*Annotation*
+-keep class com.minehost.bedrock.core.model.** { *; }
+-keep class com.minehost.bedrock.core.orchestrator.** { *; }

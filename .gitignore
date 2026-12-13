@@ -1,0 +1,15 @@
+local.properties
+.gradle/
+.kotlin/
+build/
+*/build/
+*/*/build/
+.idea/
+*.iml
+keystore/*.jks
+!keystore/.gitkeep
+dist/*-debug.apk
+bedrock-engine/bin/
+.cxx/
+captures/
+*.log

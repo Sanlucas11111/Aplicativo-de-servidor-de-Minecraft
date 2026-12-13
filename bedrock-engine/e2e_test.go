@@ -1,0 +1,334 @@
+package engine_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/df-mc/dragonfly/server/world"
+	"github.com/df-mc/dragonfly/server/world/chunk"
+	"github.com/google/uuid"
+	"github.com/sandertv/gophertunnel/minecraft"
+	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
+
+	"minehost/bedrock-engine/internal/ipc"
+	"minehost/bedrock-engine/internal/lobby"
+	"minehost/bedrock-engine/internal/mcserver"
+	"minehost/bedrock-engine/internal/mcserver/worldgen"
+	"minehost/bedrock-engine/internal/proxy"
+)
+
+func TestNaturalGeneratorDeterministicBySeed(t *testing.T) {
+	world.DefaultBlockRegistry.Finalize()
+	seed := worldgen.ParseSeed("minehost-k40s-seed")
+	g1 := worldgen.New(seed, "natural", true)
+	g2 := worldgen.New(seed, "natural", true)
+
+	c1 := chunk.New(world.DefaultBlockRegistry, world.Overworld.Range())
+	c2 := chunk.New(world.DefaultBlockRegistry, world.Overworld.Range())
+	g1.GenerateChunk(world.ChunkPos{0, 0}, c1)
+	g2.GenerateChunk(world.ChunkPos{0, 0}, c2)
+
+	if !c1.Equals(c2) {
+		t.Fatal("expected deterministic chunks for the same seed")
+	}
+	if g1.DefaultSpawn(world.Overworld).Y() < 60 {
+		t.Fatalf("unexpected spawn height: %v", g1.DefaultSpawn(world.Overworld))
+	}
+}
+
+func TestEndToEndProxyLobbyWakeAndTransferToMainServer(t *testing.T) {
+	tmp := t.TempDir()
+	token := "test-ipc-token-123"
+
+	proxyExtPort := freeUDPPort(t)
+	lobbyPort := freeUDPPort(t)
+	mainPort := freeUDPPort(t)
+	proxyCtrlPort := freeTCPPort(t)
+	lobbyCtrlPort := freeTCPPort(t)
+	mainCtrlPort := freeTCPPort(t)
+	orchPort := freeTCPPort(t)
+
+	proxyCtrlAddr := fmt.Sprintf("127.0.0.1:%d", proxyCtrlPort)
+	lobbyCtrlAddr := fmt.Sprintf("127.0.0.1:%d", lobbyCtrlPort)
+	mainCtrlAddr := fmt.Sprintf("127.0.0.1:%d", mainCtrlPort)
+	proxyAddr := fmt.Sprintf("127.0.0.1:%d", proxyExtPort)
+	lobbyAddr := fmt.Sprintf("127.0.0.1:%d", lobbyPort)
+	mainAddr := fmt.Sprintf("127.0.0.1:%d", mainPort)
+
+	var wakeTriggered atomic.Bool
+	wakeCh := make(chan struct{}, 1)
+
+	orchMux := http.NewServeMux()
+	orchMux.HandleFunc("/api/v1/wake", func(w http.ResponseWriter, r *http.Request) {
+		if !ipc.Authorize(r, token) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if wakeTriggered.CompareAndSwap(false, true) {
+			close(wakeCh)
+		}
+		ipc.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+	orchLn, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", orchPort))
+	if err != nil {
+		t.Fatalf("listen mock orchestrator: %v", err)
+	}
+	orchSrv := &http.Server{Handler: orchMux}
+	go func() { _ = orchSrv.Serve(orchLn) }()
+	defer orchSrv.Close()
+
+	lobbyCfgPath := filepath.Join(tmp, "lobby.json")
+	writeJSON(t, lobbyCfgPath, lobby.Config{
+		ServerName:           "Lobby Teste",
+		ListenAddr:           lobbyAddr,
+		ControlAddr:          lobbyCtrlAddr,
+		IPCToken:             token,
+		XboxAuth:             false,
+		MaxPlayers:           8,
+		FallbackTransferHost: "127.0.0.1",
+		FallbackTransferPort: proxyExtPort,
+		WelcomeTitle:         "Bem-vindo ao servidor!",
+		WelcomeSubtitle:      "Iniciando mundo principal...",
+		InitialBossBarText:   "Carregando...",
+		ShowBossBar:          true,
+		WaitingMessages: []string{
+			"Bem-vindo ao servidor!",
+			"Nosso servidor principal está desligado no momento.",
+		},
+	})
+
+	proxyCfgPath := filepath.Join(tmp, "proxy.json")
+	writeJSON(t, proxyCfgPath, proxy.Config{
+		ListenHost:          "127.0.0.1",
+		ExternalPort:        proxyExtPort,
+		LobbyAddr:           lobbyAddr,
+		MainAddr:            mainAddr,
+		ControlAddr:         proxyCtrlAddr,
+		OrchestratorWakeURL: fmt.Sprintf("http://127.0.0.1:%d/api/v1/wake", orchPort),
+		IPCToken:            token,
+		InitialTarget:       "lobby",
+	})
+
+	mainCfgPath := filepath.Join(tmp, "server.json")
+	writeJSON(t, mainCfgPath, mcserver.Config{
+		ServerName:  "Servidor Principal Teste",
+		ListenAddr:  mainAddr,
+		ControlAddr: mainCtrlAddr,
+		IPCToken:    token,
+		WorldDir:    filepath.Join(tmp, "world"),
+		PlayersDir:  filepath.Join(tmp, "players"),
+		ConfigDir:   filepath.Join(tmp, "config"),
+		PluginsDir:  filepath.Join(tmp, "plugins"),
+		AddonsDir:   filepath.Join(tmp, "addons"),
+		MaxPlayers:  6,
+		ChunkRadius: 4,
+		XboxAuth:    false,
+		WorldType:   "flat",
+		Seed:        "12345",
+		Gamerules: mcserver.Gamerules{
+			PvP: true, KeepInventory: true, DoDaylightCycle: true, DoWeatherCycle: true, NaturalRegeneration: true, ShowCoordinates: true,
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := lobby.Run(ctx, lobbyCfgPath); err != nil {
+			t.Logf("lobby stopped: %v", err)
+		}
+	}()
+	waitForHTTP(t, "http://"+lobbyCtrlAddr+"/players", token)
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := proxy.Run(ctx, proxyCfgPath); err != nil {
+			t.Logf("proxy stopped: %v", err)
+		}
+	}()
+	waitForHTTP(t, "http://"+proxyCtrlAddr+"/status", token)
+
+	// 1. Connect real Bedrock client through Proxy while Main Server is OFF
+	dialer := minecraft.Dialer{
+		ErrorLog:             nil,
+		DownloadResourcePack: func(_ uuid.UUID, _ string, _, _ int) bool { return false },
+	}
+	conn, err := dialer.Dial("raknet", proxyAddr)
+	if err != nil {
+		t.Fatalf("dial proxy->lobby failed: %v", err)
+	}
+	defer conn.Close()
+	if err := conn.DoSpawn(); err != nil {
+		t.Fatalf("spawn in lobby failed: %v", err)
+	}
+	t.Logf("Client connected: local=%v remote=%v", conn.LocalAddr(), conn.RemoteAddr())
+
+	// 2. Verify Proxy triggered Wake
+	select {
+	case <-wakeCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for proxy wake signal")
+	}
+
+	// 3. Start Main Server after wake
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := mcserver.Run(ctx, mainCfgPath); err != nil {
+			t.Logf("main server stopped: %v", err)
+		}
+	}()
+	waitForHTTP(t, "http://"+mainCtrlAddr+"/status", token)
+
+	// 4. Send progress message to Lobby, switch Proxy route to main, and transfer player
+	resp, err := ipc.PostJSON(nil, "http://"+lobbyCtrlAddr+"/progress", token, map[string]any{
+		"phase":        "READY",
+		"percent":      95,
+		"chat_message": "Quase tudo pronto! Aguarde.",
+	})
+	if err != nil {
+		t.Fatalf("post progress failed: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	resp, err = ipc.PostJSON(nil, "http://"+proxyCtrlAddr+"/route", token, map[string]any{
+		"target": "main",
+	})
+	if err != nil {
+		t.Fatalf("switch route failed: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	resp, err = ipc.PostJSON(nil, "http://"+lobbyCtrlAddr+"/transfer-all", token, map[string]any{
+		"fallback_host": "127.0.0.1",
+		"fallback_port": proxyExtPort,
+		"message":       "Conectando ao servidor principal!",
+	})
+	if err != nil {
+		t.Fatalf("transfer-all failed: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	// 5. Read packets from Lobby until packet.Transfer arrives
+	var transferPkt *packet.Transfer
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		pk, err := conn.ReadPacket()
+		if err != nil {
+			break
+		}
+		if tr, ok := pk.(*packet.Transfer); ok {
+			transferPkt = tr
+			break
+		}
+	}
+	if transferPkt == nil {
+		t.Fatal("expected packet.Transfer from lobby, got none")
+	}
+	_ = conn.Close()
+
+	targetAddr := net.JoinHostPort(transferPkt.Address, fmt.Sprintf("%d", transferPkt.Port))
+	if targetAddr != proxyAddr {
+		t.Fatalf("expected transfer back to proxy %s, got %s", proxyAddr, targetAddr)
+	}
+
+	// 6. Reconnect using transfer target -> should now land on Main Server!
+	connMain, err := dialer.Dial("raknet", targetAddr)
+	if err != nil {
+		t.Fatalf("dial proxy->main failed: %v", err)
+	}
+	defer connMain.Close()
+	if err := connMain.DoSpawn(); err != nil {
+		t.Fatalf("spawn in main server failed: %v", err)
+	}
+
+	// Confirm Main Server reports 1 player online (wait briefly for Accept() transaction)
+	var playerCount int
+	checkDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(checkDeadline) {
+		req, _ := http.NewRequest(http.MethodGet, "http://"+mainCtrlAddr+"/status", nil)
+		req.Header.Set(ipc.TokenHeader, token)
+		stResp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			var st struct {
+				PlayerCount int `json:"player_count"`
+			}
+			_ = json.NewDecoder(stResp.Body).Decode(&st)
+			_ = stResp.Body.Close()
+			playerCount = st.PlayerCount
+			if playerCount == 1 {
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if playerCount != 1 {
+		t.Fatalf("expected 1 player on main server, got %d", playerCount)
+	}
+}
+
+func freeUDPPort(t *testing.T) int {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	return pc.LocalAddr().(*net.UDPAddr).Port
+}
+
+func freeTCPPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+func writeJSON(t *testing.T, path string, v any) {
+	t.Helper()
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitForHTTP(t *testing.T, url string, token string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		req, _ := http.NewRequest(http.MethodGet, url, nil)
+		req.Header.Set(ipc.TokenHeader, token)
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("timeout waiting for %s", url)
+}

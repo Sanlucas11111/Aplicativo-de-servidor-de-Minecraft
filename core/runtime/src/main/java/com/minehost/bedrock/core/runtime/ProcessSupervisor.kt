@@ -1,0 +1,175 @@
+package com.minehost.bedrock.core.runtime
+
+import android.content.Context
+import android.net.ConnectivityManager
+import com.minehost.bedrock.core.common.FileLogger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.File
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.util.concurrent.TimeUnit
+
+@Serializable
+data class EngineMetricsLine(
+    val role: String = "",
+    val rss_mb: Float = 0f,
+    val heap_mb: Float = 0f,
+    val sys_mb: Float = 0f,
+    val players: Int = 0,
+    val max_players: Int = 0,
+    val target: String = ""
+)
+
+class ManagedProcess(
+    val role: String,
+    private val context: Context,
+    private val logger: FileLogger,
+    private val scope: CoroutineScope,
+    private val maxLines: Int = 1200
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private val _logs = MutableStateFlow<List<String>>(emptyList())
+    val logs: StateFlow<List<String>> = _logs.asStateFlow()
+
+    private val _metrics = MutableStateFlow(EngineMetricsLine(role = role))
+    val metrics: StateFlow<EngineMetricsLine> = _metrics.asStateFlow()
+
+    private val _isRunning = MutableStateFlow(false)
+    val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+    @Volatile
+    private var process: Process? = null
+
+    @Volatile
+    private var stdinWriter: BufferedWriter? = null
+
+    private var readerJob: Job? = null
+
+    fun start(
+        binary: File,
+        args: List<String>,
+        workDir: File,
+        maxRamMb: Int,
+        logFile: File? = null,
+        onLine: (String) -> Unit = {},
+        onExit: (Int) -> Unit = {}
+    ) {
+        stopSync()
+        workDir.mkdirs()
+        logFile?.parentFile?.mkdirs()
+
+        val cmd = listOf(binary.absolutePath) + args
+        val pb = ProcessBuilder(cmd)
+        pb.directory(workDir)
+        pb.redirectErrorStream(true)
+        pb.environment().apply {
+            put("HOME", workDir.absolutePath)
+            put("MINEHOST_MAX_RAM_MB", maxRamMb.toString())
+            put("MINEHOST_DNS", resolveActiveDnsList())
+            put("GOGC", "75")
+        }
+
+        val proc = pb.start()
+        process = proc
+        stdinWriter = BufferedWriter(OutputStreamWriter(proc.outputStream))
+        _isRunning.value = true
+        appendLog("[minehost] Iniciado processo $role (${binary.name} ${args.joinToString(" ")})")
+        logger.info(role, "Process started: ${cmd.joinToString(" ")}")
+
+        readerJob = scope.launch(Dispatchers.IO) {
+            try {
+                BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.startsWith("[MINEHOST_METRICS] ")) {
+                            val raw = line.removePrefix("[MINEHOST_METRICS] ").trim()
+                            runCatching { json.decodeFromString<EngineMetricsLine>(raw) }
+                                .onSuccess { _metrics.value = it }
+                        } else {
+                            appendLog(line)
+                            logFile?.let { f -> runCatching { f.appendText("$line\n") } }
+                        }
+                        onLine(line)
+                    }
+                }
+            } catch (t: Throwable) {
+                logger.warn(role, "Log reader interrupted: ${t.message}")
+            } finally {
+                val exit = runCatching { proc.waitFor() }.getOrDefault(-1)
+                _isRunning.value = false
+                stdinWriter = null
+                process = null
+                appendLog("[minehost] Processo $role encerrado (código $exit)")
+                logger.info(role, "Process exited with code $exit")
+                onExit(exit)
+            }
+        }
+    }
+
+    suspend fun sendCommand(command: String): Boolean = withContext(Dispatchers.IO) {
+        val writer = stdinWriter ?: return@withContext false
+        runCatching {
+            writer.write(command.trim())
+            writer.newLine()
+            writer.flush()
+            appendLog("> $command")
+            true
+        }.getOrDefault(false)
+    }
+
+    fun clearLogs() {
+        _logs.value = emptyList()
+    }
+
+    fun stopSync(timeoutSeconds: Long = 6) {
+        val proc = process ?: return
+        runCatching {
+            stdinWriter?.close()
+            proc.destroy()
+            if (!proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+                proc.destroyForcibly()
+                proc.waitFor(2, TimeUnit.SECONDS)
+            }
+        }
+        readerJob?.cancel()
+        _isRunning.value = false
+        process = null
+        stdinWriter = null
+    }
+
+    private fun appendLog(line: String) {
+        val current = _logs.value
+        val next = if (current.size >= maxLines) {
+            current.drop(current.size - maxLines + 1) + line
+        } else {
+            current + line
+        }
+        _logs.value = next
+    }
+
+    private fun resolveActiveDnsList(): String {
+        val servers = runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val network = cm?.activeNetwork
+            val props = cm?.getLinkProperties(network)
+            props?.dnsServers?.mapNotNull { it.hostAddress }?.filter { it.isNotBlank() }
+        }.getOrNull().orEmpty()
+        return if (servers.isNotEmpty()) {
+            (servers + listOf("1.1.1.1", "8.8.8.8")).distinct().joinToString(",")
+        } else {
+            "1.1.1.1,8.8.8.8"
+        }
+    }
+}

@@ -1,0 +1,75 @@
+package com.minehost.bedrock.core.orchestrator
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class ProxyWireConfig(
+    val listen_host: String = "0.0.0.0",
+    val external_port: Int = 19132,
+    val lobby_addr: String = "127.0.0.1:19133",
+    val main_addr: String = "127.0.0.1:19134",
+    val control_addr: String = "127.0.0.1:28990",
+    val orchestrator_wake_url: String = "http://127.0.0.1:28991/api/v1/wake",
+    val ipc_token: String,
+    val initial_target: String = "lobby",
+    val wake_on_ping: Boolean = false,
+    val max_ram_mb: Int = 28
+)
+
+@Serializable
+data class LobbyWireConfig(
+    val server_name: String,
+    val listen_addr: String = "127.0.0.1:19133",
+    val nethernet_addr: String = "",
+    val identity_key_path: String = "",
+    val control_addr: String = "127.0.0.1:28992",
+    val ipc_token: String,
+    val xbox_auth: Boolean = false,
+    val max_players: Int = 16,
+    val fallback_transfer_host: String = "127.0.0.1",
+    val fallback_transfer_port: Int = 19132,
+    val welcome_title: String,
+    val welcome_subtitle: String,
+    val initial_bossbar_text: String,
+    val show_bossbar: Boolean = true,
+    val waiting_messages: List<String>,
+    val max_ram_mb: Int = 44
+)
+
+@Serializable
+data class GamerulesWire(
+    val pvp: Boolean = true,
+    val keep_inventory: Boolean = true,
+    val do_daylight_cycle: Boolean = true,
+    val do_weather_cycle: Boolean = true,
+    val mob_griefing: Boolean = true,
+    val natural_regeneration: Boolean = true,
+    val show_coordinates: Boolean = true
+)
+
+@Serializable
+data class ServerWireConfig(
+    val server_name: String,
+    val listen_addr: String = "127.0.0.1:19134",
+    val nethernet_addr: String = "",
+    val identity_key_path: String = "",
+    val control_addr: String = "127.0.0.1:28993",
+    val ipc_token: String,
+    val world_dir: String,
+    val players_dir: String,
+    val config_dir: String,
+    val plugins_dir: String,
+    val addons_dir: String,
+    val max_players: Int = 6,
+    val chunk_radius: Int = 6,
+    val xbox_auth: Boolean = false,
+    val whitelist_enabled: Boolean = false,
+    val gamemode: String = "survival",
+    val difficulty: String = "normal",
+    val world_type: String = "natural",
+    val seed: String = "404040",
+    val generate_structures: Boolean = true,
+    val resources_required: Boolean = false,
+    val gamerules: GamerulesWire,
+    val max_ram_mb: Int = 384
+)
