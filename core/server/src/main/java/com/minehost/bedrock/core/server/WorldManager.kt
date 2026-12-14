@@ -68,6 +68,8 @@ class WorldManager(private val layout: ServerStorageLayout) {
             }
             nested.deleteRecursively()
         }
+        val dbDir = File(targetDir, "db").apply { mkdirs() }
+        File(dbDir, "LOCK").takeIf { it.exists() }?.delete()
         val label = File(targetDir, "levelname.txt").takeIf { it.exists() }?.readText()?.trim()
             ?.ifEmpty { worldName } ?: worldName
         return WorldSummary(

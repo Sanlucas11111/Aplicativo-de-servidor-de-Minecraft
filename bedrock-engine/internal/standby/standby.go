@@ -47,7 +47,7 @@ func Run(ctx context.Context, lobbyCfgPath string, proxyCfgPath string) error {
 		probe.ControlAddr = "127.0.0.1:28992"
 	}
 
-	memtune.ApplyFromEnv(144)
+	memtune.ApplyFromEnv(224)
 
 	sigCtx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -103,7 +103,7 @@ func Run(ctx context.Context, lobbyCfgPath string, proxyCfgPath string) error {
 func waitForLobbyControl(ctx context.Context, controlAddr string, token string, lobbyErrCh <-chan error) error {
 	url := fmt.Sprintf("http://%s/players", controlAddr)
 	client := &http.Client{Timeout: 600 * time.Millisecond}
-	deadline := time.Now().Add(8 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case <-ctx.Done():

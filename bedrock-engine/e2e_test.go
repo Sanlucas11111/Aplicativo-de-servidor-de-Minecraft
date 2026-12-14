@@ -797,6 +797,9 @@ func TestResolveTransferTargetStripsNetherNetSchemeAndPath(t *testing.T) {
 		{"https://tunnel.ply.gg:45123/v1/join", "192.168.0.9", 19132, "tunnel.ply.gg", 45123},
 		{"192.168.0.9:19135", "127.0.0.1", 19132, "192.168.0.9", 19135},
 		{"play.example.com", "127.0.0.1", 19132, "play.example.com", 19132},
+		{"847291048291", "192.168.0.9", 19132, "192.168.0.9", 19132},
+		{"847291048291:19132", "tunnel.ply.gg", 45123, "tunnel.ply.gg", 45123},
+		{"localhost:19132", "192.168.0.9", 19132, "localhost", 19132},
 		{"", "192.168.0.9", 19135, "192.168.0.9", 19135},
 	}
 	for _, tc := range cases {

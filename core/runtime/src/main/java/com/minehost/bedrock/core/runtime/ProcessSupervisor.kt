@@ -2,6 +2,7 @@ package com.minehost.bedrock.core.runtime
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import com.minehost.bedrock.core.common.FileLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,8 +53,12 @@ class ManagedProcess(
             val usrDir = File(workDir, "usr").apply { mkdirs() }
             val tmpDir = File(usrDir, "tmp").apply { mkdirs() }
             val homeDir = File(workDir, "home").apply { mkdirs() }
+            val xdgCfg = File(homeDir, ".config").apply { mkdirs() }
+            val xdgData = File(homeDir, ".local/share").apply { mkdirs() }
             val nativeDir = context.applicationInfo.nativeLibraryDir
             env["HOME"] = homeDir.absolutePath
+            env["XDG_CONFIG_HOME"] = xdgCfg.absolutePath
+            env["XDG_DATA_HOME"] = xdgData.absolutePath
             env["TMPDIR"] = tmpDir.absolutePath
             env["TEMP"] = tmpDir.absolutePath
             env["TMP"] = tmpDir.absolutePath
@@ -134,7 +139,22 @@ class ManagedProcess(
             put("GOGC", "75")
         }
 
-        val proc = pb.start()
+        val proc = try {
+            pb.start()
+        } catch (t: Throwable) {
+            val fatalMsg = "[MINEHOST_FATAL] Falha ao executar ${binary.name}: ${t.message ?: t.javaClass.simpleName}"
+            _isRunning.value = false
+            _metrics.value = EngineMetricsLine(role = role)
+            onMetricsUpdate(_metrics.value)
+            process = null
+            stdinWriter = null
+            appendLog(fatalMsg)
+            logFile?.let { f -> runCatching { f.appendText("$fatalMsg\n", Charsets.UTF_8) } }
+            logger.warn(role, fatalMsg)
+            onLine(fatalMsg)
+            onExit(-1)
+            return
+        }
         process = proc
         stdinWriter = BufferedWriter(OutputStreamWriter(proc.outputStream, Charsets.UTF_8))
         _isRunning.value = true
@@ -244,6 +264,24 @@ class ManagedProcess(
     private fun resolveLocalIpv4List(): String {
         val ips = mutableListOf("127.0.0.1")
         runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            if (cm != null) {
+                val collectFromLink: (LinkProperties?) -> Unit = { props ->
+                    props?.linkAddresses?.forEach { la ->
+                        val addr = la.address
+                        if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                            addr.hostAddress?.let { ips += it }
+                        }
+                    }
+                }
+                collectFromLink(cm.getLinkProperties(cm.activeNetwork))
+                @Suppress("DEPRECATION")
+                cm.allNetworks.forEach { net ->
+                    collectFromLink(cm.getLinkProperties(net))
+                }
+            }
+        }
+        runCatching {
             val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
             while (ifaces.hasMoreElements()) {
                 val nif = ifaces.nextElement()
@@ -251,7 +289,7 @@ class ManagedProcess(
                 val addrs = nif.inetAddresses
                 while (addrs.hasMoreElements()) {
                     val addr = addrs.nextElement()
-                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
                         addr.hostAddress?.let { ips += it }
                     }
                 }

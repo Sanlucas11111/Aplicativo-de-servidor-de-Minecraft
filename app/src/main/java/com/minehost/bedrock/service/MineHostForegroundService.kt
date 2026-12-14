@@ -18,6 +18,7 @@ import com.minehost.bedrock.MineHostApplication
 import com.minehost.bedrock.core.database.ProfileMapper
 import com.minehost.bedrock.core.model.ProcessState
 import com.minehost.bedrock.core.model.ServerProfile
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -59,7 +60,14 @@ class MineHostForegroundService : Service() {
         }
     }
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val serviceScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, throwable ->
+            runCatching {
+                val app = application as? MineHostApplication
+                app?.fileLogger?.warn("service", "Uncaught service coroutine error: ${throwable.message}")
+            }
+        }
+    )
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var multicastLock: WifiManager.MulticastLock? = null
@@ -75,7 +83,11 @@ class MineHostForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = application as MineHostApplication
-        startInForeground(buildNotification("MineHost Bedrock", "Preparando hospedagem..."))
+        runCatching {
+            startInForeground(buildNotification("MineHost Bedrock", "Preparando hospedagem..."))
+        }.onFailure { err ->
+            app.fileLogger.warn("service", "startInForeground warning: ${err.message}")
+        }
 
         when (intent?.action) {
             ACTION_START_HOSTING, ACTION_START_HOSTING_AND_MAIN -> {

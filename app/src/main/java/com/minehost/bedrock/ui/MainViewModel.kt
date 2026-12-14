@@ -111,7 +111,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _fileEntries = MutableStateFlow<List<FileEntryInfo>>(emptyList())
     val fileEntries: StateFlow<List<FileEntryInfo>> = _fileEntries.asStateFlow()
 
-    private val _localAddresses = MutableStateFlow(NetworkUtils.detectLocalAddresses())
+    private val _localAddresses = MutableStateFlow(NetworkUtils.detectLocalAddresses(app))
     val localAddresses: StateFlow<LocalAddresses> = _localAddresses.asStateFlow()
 
     private val _probeResult = MutableStateFlow<ConnectionProbeResult?>(null)
@@ -169,7 +169,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _addons.value = app.addonManager.listInstalledAddons()
             _playerLists.value = app.playerAdminManager.loadAll()
             _fileEntries.value = app.fileExplorer.list(_currentRelPath.value)
-            _localAddresses.value = NetworkUtils.detectLocalAddresses()
+            _localAddresses.value = NetworkUtils.detectLocalAddresses(app)
         }
     }
 
@@ -610,7 +610,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // Network & Tunnels
     fun refreshNetwork() {
-        _localAddresses.value = NetworkUtils.detectLocalAddresses()
+        _localAddresses.value = NetworkUtils.detectLocalAddresses(app)
     }
 
     fun testRealConnection(host: String, port: Int) {
@@ -621,7 +621,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun runUpnpMapping() {
         viewModelScope.launch {
-            val lanIp = NetworkUtils.detectLocalAddresses().preferredIp
+            val lanIp = NetworkUtils.detectLocalAddresses(app).preferredIp
             _upnpResult.value = UpnpPortMapper.mapBedrockPort(lanIp, _activeProfile.value.externalPort)
         }
     }

@@ -28,6 +28,8 @@ func TestPCPanelStatusAndWorldAPIs(t *testing.T) {
 		t.Fatalf("expected 200 on /api/status, got %d", rec.Code)
 	}
 	var st struct {
+		OS       string      `json:"os"`
+		Arch     string      `json:"arch"`
 		Settings Settings    `json:"settings"`
 		Versions []any       `json:"versions"`
 		Tunnel   TunnelState `json:"tunnel"`
@@ -35,9 +37,12 @@ func TestPCPanelStatusAndWorldAPIs(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
 		t.Fatalf("decode /api/status: %v", err)
 	}
-	if st.Settings.ExternalPort != 19132 || !st.Settings.FixedPortLocked || !st.Settings.EnableTCP || st.Settings.SchemaVersion != 3 || len(st.Versions) < 15 {
-		t.Fatalf("unexpected status payload: port=%d locked=%v tcp=%v schema=%d versions=%d",
-			st.Settings.ExternalPort, st.Settings.FixedPortLocked, st.Settings.EnableTCP, st.Settings.SchemaVersion, len(st.Versions))
+	if st.OS == "" || st.Arch == "" {
+		t.Fatalf("expected os and arch in /api/status, got os=%q arch=%q", st.OS, st.Arch)
+	}
+	if st.Settings.ExternalPort != 19132 || !st.Settings.FixedPortLocked || !st.Settings.EnableTCP || st.Settings.SchemaVersion != 3 || st.Settings.ImportedChunkMode != "auto" || len(st.Versions) < 15 {
+		t.Fatalf("unexpected status payload: port=%d locked=%v tcp=%v schema=%d imported=%q versions=%d",
+			st.Settings.ExternalPort, st.Settings.FixedPortLocked, st.Settings.EnableTCP, st.Settings.SchemaVersion, st.Settings.ImportedChunkMode, len(st.Versions))
 	}
 	if st.Tunnel.Status != "OFFLINE" {
 		t.Fatalf("unexpected initial tunnel status: %+v", st.Tunnel)
@@ -56,14 +61,18 @@ func TestPCPanelStatusAndWorldAPIs(t *testing.T) {
 		t.Fatalf("expected legacy settings to migrate enable_tcp=true schema=3, got %+v", mgrLegacy.settings)
 	}
 
-	// 2. Verify POST /api/settings persists chosen version & port
+	// 2. Verify POST /api/settings persists chosen version, port & imported_chunk_mode
 	st.Settings.MinecraftVersion = "1.21.130"
+	st.Settings.ImportedChunkMode = "void"
 	body, _ := json.Marshal(st.Settings)
 	req2 := httptest.NewRequest(http.MethodPost, "/api/settings", bytes.NewReader(body))
 	rec2 := httptest.NewRecorder()
 	h.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("expected 200 on /api/settings, got %d", rec2.Code)
+	}
+	if mgr.settings.ImportedChunkMode != "void" || mgr.settings.MinecraftVersion != "1.21.130" {
+		t.Fatalf("expected settings to persist, got %+v", mgr.settings)
 	}
 
 	// 3. Verify GET /api/worlds lists default world directory

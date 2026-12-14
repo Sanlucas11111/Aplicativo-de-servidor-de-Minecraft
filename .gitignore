@@ -12,6 +12,7 @@ dist/*-debug.apk
 bedrock-engine/bin/
 pc-data/
 pc-bin/
+linux-bin/
 .cxx/
 captures/
 *.log

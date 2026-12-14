@@ -74,6 +74,8 @@ type progressPayload struct {
 type transferAllRequest struct {
 	FallbackHost string `json:"fallback_host,omitempty"`
 	FallbackPort int    `json:"fallback_port,omitempty"`
+	PublicHost   string `json:"public_host,omitempty"`
+	PublicPort   int    `json:"public_port,omitempty"`
 	Message      string `json:"message,omitempty"`
 }
 
@@ -81,6 +83,7 @@ type trackedConn struct {
 	conn          session.Conn
 	serverAddress string
 	displayName   string
+	isLoopback    bool
 }
 
 type trackingListener struct {
@@ -96,11 +99,22 @@ func (l *trackingListener) Accept() (session.Conn, error) {
 	}
 	id, parseErr := uuid.Parse(conn.IdentityData().Identity)
 	if parseErr == nil {
+		loop := false
+		if ra := conn.RemoteAddr(); ra != nil {
+			h, _, splitErr := net.SplitHostPort(ra.String())
+			if splitErr != nil {
+				h = ra.String()
+			}
+			if ip := net.ParseIP(strings.Trim(h, "[]")); ip != nil && ip.IsLoopback() {
+				loop = true
+			}
+		}
 		l.mu.Lock()
 		l.conns[id] = trackedConn{
 			conn:          conn,
 			serverAddress: conn.ClientData().ServerAddress,
 			displayName:   conn.IdentityData().DisplayName,
+			isLoopback:    loop,
 		}
 		l.mu.Unlock()
 	}
@@ -464,7 +478,12 @@ func startControlServer(
 			tc, ok := conns[p.UUID()]
 			mu.RUnlock()
 
-			host, port := ResolveTransferTarget(tc.serverAddress, fbHost, fbPort)
+			effFbHost, effFbPort := fbHost, fbPort
+			if ok && tc.isLoopback && strings.TrimSpace(req.PublicHost) != "" && req.PublicPort > 0 && req.PublicPort <= 65535 {
+				effFbHost = strings.TrimSpace(req.PublicHost)
+				effFbPort = req.PublicPort
+			}
+			host, port := ResolveTransferTarget(tc.serverAddress, effFbHost, effFbPort)
 			if ok && tc.conn != nil {
 				if err := tc.conn.WritePacket(&packet.Transfer{
 					Address: host,
@@ -508,6 +527,7 @@ func startControlServer(
 }
 
 // ResolveTransferTarget cleans dialed addresses (including NetherNet HTTP URLs) to extract transfer host and port.
+// Numeric NetherNet Network IDs (from UDP 7551 LAN Discovery) or non-routable hostnames fall back to fallbackHost:fallbackPort.
 func ResolveTransferTarget(dialed string, fallbackHost string, fallbackPort int) (string, int) {
 	dialed = strings.TrimSpace(dialed)
 	lower := strings.ToLower(dialed)
@@ -525,14 +545,40 @@ func ResolveTransferTarget(dialed string, fallbackHost string, fallbackPort int)
 	}
 	if host, portStr, err := net.SplitHostPort(dialed); err == nil {
 		p, perr := strconv.Atoi(portStr)
-		if host != "" && perr == nil && p > 0 && p <= 65535 {
+		if isTransferableHost(host) && perr == nil && p > 0 && p <= 65535 {
 			return host, p
 		}
+		return fallbackHost, fallbackPort
 	}
-	if !strings.Contains(dialed, ":") {
+	if !strings.Contains(dialed, ":") && isTransferableHost(dialed) {
 		return dialed, fallbackPort
 	}
 	return fallbackHost, fallbackPort
+}
+
+func isTransferableHost(host string) bool {
+	h := strings.TrimSpace(strings.Trim(host, "[]"))
+	if h == "" {
+		return false
+	}
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	if net.ParseIP(h) != nil {
+		return true
+	}
+	// Reject pure numeric strings (e.g. NetherNet discovery NetworkIDs like "847291048291").
+	allDigits := true
+	for _, r := range h {
+		if r < '0' || r > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		return false
+	}
+	return strings.Contains(h, ".")
 }
 
 func clamp01(v float64) float64 {

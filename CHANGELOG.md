@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.6.0] - 2026-12-14
+
+### Adicionado
+- **Edição Linux Desktop App + Servidor (`amd64` & `arm64`):** novos pacotes `dist/minehost-pc-linux-amd64.tar.gz` e `dist/minehost-pc-linux-arm64.tar.gz`, scripts [`Rodar-MineHost-No-Linux.sh`](Rodar-MineHost-No-Linux.sh), [`Instalar-App-Linux.sh`](Instalar-App-Linux.sh) (cria atalho `.desktop` + ícone SVG e abre em janela `--app` independente), [`Liberar-Portas-Firewall-Linux.sh`](Liberar-Portas-Firewall-Linux.sh) e botão de firewall Linux (`pkexec` + `ufw`/`firewalld`/`iptables`) no painel.
+- **Acesso Externo Melhorado no Painel PC/Linux (`pcpanel/upnp.go` + `tunnel.go`):**
+  - Download automático do agente oficial Playit.gg também no **Linux** (`amd64` e `arm64`), além do Windows.
+  - Novo botão **"Abrir Porta no Roteador (UPnP + Teste CGNAT)"** que mapeia TCP/UDP via SSDP/IGD e compara o IP WAN do roteador com `api.ipify.org` para avisar automaticamente se a internet estiver em CGNAT.
+  - Detecção automática de interfaces VPN (Tailscale, ZeroTier, Radmin VPN, Hamachi) exibida no painel.
+- **Modo de Chunks em Mapas Importados (`auto`, `void`, `flat`, `natural`):** novo `FlatLayersGenerator` (lê `FlatWorldLayers` do `level.dat`) e `VoidGenerator` (sem gerar terreno novo em volta de skyblocks/cidades), configurável no painel.
+
+### Corrigido
+- **Mapas importados com chunks bugados / "chunks recortados" (`resilient_provider.go`, `worldgen/natural.go`, `mcserver/server.go`):**
+  - `RepairImportedWorldChunks` corrige biomas 3D truncados (`key3DData`), substitui apenas blocos desconhecidos/custom de addons por equivalentes vanilla, remove stubs de borda não finalizados (`Finalisation < 2`) e limpa referências `digp`/`actorprefix` quebradas antes do Dragonfly abrir o LevelDB.
+  - Preserva automaticamente a `RandomSeed` e `SpawnX/Y/Z` originais do `level.dat` em mapas importados, usa borda de terreno suave (sem cabanas aleatórias nem montanhas abruptas) e isola os dados de jogadores (`players/world_<nome>`) por mundo.
+- **Transferência Lobby &rarr; Principal para amigos de fora da rede (`lobby.go`, `DualServerOrchestrator.kt`, `panel.go`):**
+  - `ResolveTransferTarget` agora rejeita Network IDs numéricos da descoberta LAN (UDP `7551`) e usa `public_host`/`public_port` do túnel Playit/FRP quando o jogador veio via loopback do túnel.
+  - `TunnelController.kt` no Android agora sempre passa `--secret_path` para persistir o claim do Playit.gg na 1ª execução.
+- **App Android não iniciava em aparelhos modernos (`arm64-v8a` / Android 11–16):**
+  - `arm64-v8a/libminehost_engine.so` agora é compilado com `-buildmode=pie` (Static PIE compatível com Android 5–16 e páginas de 16 KB).
+  - Adicionado `android:extractNativeLibs="true"` no `AndroidManifest.xml`, tratamento de exceções no `ProcessSupervisor.kt` / `MineHostForegroundService.kt`, fallback de IPv4 via `ConnectivityManager` no Android 11–16 e timeout de standby elevado para `30s` (RAM standby `224 MB` em 64-bit / `160 MB` em 32-bit).
+
 ## [1.5.0] - 2026-12-14
 
 ### Adicionado (Integração Estilo Termux em Código Limpo MIT)

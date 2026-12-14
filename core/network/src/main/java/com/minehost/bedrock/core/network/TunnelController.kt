@@ -29,7 +29,7 @@ class TunnelController(
 
     private val ansiRegex = Regex("\u001B\\[[0-9;]*[a-zA-Z]")
     private val claimRegex = Regex("""https://playit\.gg/claim/[a-zA-Z0-9_-]+""")
-    private val playitAddrRegex = Regex("""([a-zA-Z0-9_.-]+(?:\.(?:ply\.gg|joinmc\.link|playit\.gg)|(?:\.[0-9]+){3}):[0-9]{2,5})\s*(?:=>|->)""")
+    private val playitAddrRegex = Regex("""([a-zA-Z0-9_.-]+(?:\.(?:ply\.gg|joinmc\.link|playit\.gg)|(?:\.[0-9]+){3}):[0-9]{2,5})\s*(?:=>|->|$|\s)""")
 
     fun start(cfg: TunnelConfig, localBedrockPort: Int) {
         stop()
@@ -152,11 +152,7 @@ class TunnelController(
             detail = "Iniciando agente Playit.gg (porta local $localPort)..."
         )
 
-        val args = mutableListOf<String>()
-        if (secretFile.exists()) {
-            args += listOf("--secret_path", secretFile.absolutePath)
-        }
-        args += "--stdout"
+        val args = listOf("--secret_path", secretFile.absolutePath, "--stdout")
 
         tunnelProcess.start(
             binary = bin,

@@ -12,17 +12,22 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-const playitWindowsSignedURL = "https://github.com/playit-cloud/playit-agent/releases/latest/download/playit-windows-x86_64-signed.exe"
+const (
+	playitWindowsSignedURL = "https://github.com/playit-cloud/playit-agent/releases/latest/download/playit-windows-x86_64-signed.exe"
+	playitLinuxAmd64URL    = "https://github.com/playit-cloud/playit-agent/releases/latest/download/playit-linux-amd64"
+	playitLinuxArm64URL    = "https://github.com/playit-cloud/playit-agent/releases/latest/download/playit-linux-aarch64"
+)
 
 var (
-	ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+	ansiEscapeRe  = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 	playitClaimRe = regexp.MustCompile(`https://playit\.gg/claim/[a-zA-Z0-9_-]+`)
-	playitAddrRe  = regexp.MustCompile(`([a-zA-Z0-9_.-]+(?:\.(?:ply\.gg|joinmc\.link|playit\.gg)|(?:\.[0-9]+){3}):[0-9]{2,5})\s*(?:=>|->)`)
+	playitAddrRe  = regexp.MustCompile(`([a-zA-Z0-9_.-]+(?:\.(?:ply\.gg|joinmc\.link|playit\.gg)|(?:\.[0-9]+){3}):[0-9]{2,5})\s*(?:=>|->|$|\s)`)
 )
 
 // TunnelState describes the live status of the built-in BoraGG-style public tunnel for the PC panel.
@@ -63,6 +68,37 @@ func (t *tunnelManager) agentPath() string {
 	return filepath.Join(t.exeDir, name)
 }
 
+func playitDownloadURL() (string, error) {
+	switch runtime.GOOS + "/" + runtime.GOARCH {
+	case "windows/amd64":
+		return playitWindowsSignedURL, nil
+	case "linux/amd64":
+		return playitLinuxAmd64URL, nil
+	case "linux/arm64":
+		return playitLinuxArm64URL, nil
+	default:
+		return "", fmt.Errorf("download automático do agente Playit não suportado em %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+}
+
+func (t *tunnelManager) PublicHostPort() (string, int) {
+	t.mu.Lock()
+	st := t.state
+	t.mu.Unlock()
+	if st.Status != "CONNECTED" || strings.TrimSpace(st.PublicAddress) == "" {
+		return "", 0
+	}
+	parts := strings.Split(strings.TrimSpace(st.PublicAddress), ":")
+	if len(parts) != 2 {
+		return "", 0
+	}
+	p, err := strconv.Atoi(parts[1])
+	if err != nil || p <= 0 || p > 65535 {
+		return "", 0
+	}
+	return parts[0], p
+}
+
 func (t *tunnelManager) Snapshot() TunnelState {
 	t.mu.Lock()
 	st := t.state
@@ -72,8 +108,13 @@ func (t *tunnelManager) Snapshot() TunnelState {
 }
 
 func (t *tunnelManager) Start(localPort int, secretKey string) error {
-	if runtime.GOOS != "windows" {
-		return errors.New("o download automático do agente Playit no painel PC é exclusivo para Windows amd64")
+	dlURL, urlErr := playitDownloadURL()
+	if urlErr != nil {
+		t.mu.Lock()
+		t.state = TunnelState{Status: "ERROR", Detail: urlErr.Error()}
+		t.mu.Unlock()
+		t.logs.Add("[tunnel] ERRO: " + urlErr.Error())
+		return urlErr
 	}
 
 	t.Stop()
@@ -83,12 +124,12 @@ func (t *tunnelManager) Start(localPort int, secretKey string) error {
 		t.mu.Lock()
 		t.state = TunnelState{
 			Status: "DOWNLOADING",
-			Detail: "Baixando agente oficial Playit.gg assinado (1ª vez)...",
+			Detail: "Baixando agente oficial Playit.gg (1ª vez)...",
 		}
 		t.mu.Unlock()
-		t.logs.Add("[tunnel] Baixando " + playitWindowsSignedURL)
+		t.logs.Add("[tunnel] Baixando " + dlURL)
 
-		if err := downloadFile(playitWindowsSignedURL, bin); err != nil {
+		if err := downloadFile(dlURL, bin); err != nil {
 			msg := fmt.Sprintf("Falha ao baixar Playit.gg: %v", err)
 			t.mu.Lock()
 			t.state = TunnelState{Status: "ERROR", Detail: msg}
@@ -97,6 +138,9 @@ func (t *tunnelManager) Start(localPort int, secretKey string) error {
 			return errors.New(msg)
 		}
 		t.logs.Add("[tunnel] Agente salvo em " + bin)
+	}
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(bin, 0755)
 	}
 
 	srvDir := filepath.Join(t.dataDir, "server")
@@ -119,6 +163,7 @@ func (t *tunnelManager) Start(localPort int, secretKey string) error {
 		t.mu.Lock()
 		t.state = TunnelState{Status: "ERROR", Detail: msg}
 		t.mu.Unlock()
+		t.logs.Add("[tunnel] ERRO: " + msg)
 		return errors.New(msg)
 	}
 

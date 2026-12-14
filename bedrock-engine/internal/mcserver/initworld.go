@@ -91,6 +91,7 @@ func InitWorld(cfgPath string) error {
 	w.Save()
 	_ = srv.Close()
 	_ = os.WriteFile(lvlNamePath, []byte(cfg.ServerName), 0644)
+	_ = os.WriteFile(filepath.Join(cfg.WorldDir, minehostGeneratedMarker), []byte("1\n"), 0644)
 
 	lvlDat := filepath.Join(cfg.WorldDir, "level.dat")
 	info, statErr := os.Stat(lvlDat)

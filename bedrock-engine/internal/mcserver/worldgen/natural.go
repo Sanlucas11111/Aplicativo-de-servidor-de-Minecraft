@@ -1,6 +1,7 @@
 package worldgen
 
 import (
+	"encoding/json"
 	"hash/fnv"
 	"math"
 	"strconv"
@@ -122,6 +123,8 @@ type NaturalGenerator struct {
 	seed               int64
 	worldType          string
 	generateStructures bool
+	gentleBorder       bool
+	customSpawn        *cube.Pos
 	palOnce            sync.Once
 	pal                blockPalette
 }
@@ -133,6 +136,149 @@ func New(seed int64, worldType string, generateStructures bool) *NaturalGenerato
 		worldType:          strings.ToLower(strings.TrimSpace(worldType)),
 		generateStructures: generateStructures,
 	}
+}
+
+// NewForWorld builds the appropriate world.Generator for either MineHost-created worlds or imported .mcworld maps.
+func NewForWorld(seed int64, worldType string, generateStructures bool, imported bool, flatLayersJSON string, defaultSpawn *cube.Pos) world.Generator {
+	wt := strings.ToLower(strings.TrimSpace(worldType))
+	if imported {
+		switch wt {
+		case "void", "imported_void":
+			return NewVoidGenerator(defaultSpawn)
+		case "flat":
+			return NewFlatLayersGenerator(flatLayersJSON, defaultSpawn)
+		default:
+			if strings.TrimSpace(flatLayersJSON) != "" && wt == "auto" {
+				return NewFlatLayersGenerator(flatLayersJSON, defaultSpawn)
+			}
+			return &NaturalGenerator{
+				seed:               seed,
+				worldType:          "natural",
+				generateStructures: false,
+				gentleBorder:       true,
+				customSpawn:        defaultSpawn,
+			}
+		}
+	}
+	return &NaturalGenerator{
+		seed:               seed,
+		worldType:          wt,
+		generateStructures: generateStructures,
+		customSpawn:        defaultSpawn,
+	}
+}
+
+// VoidGenerator fills ungenerated chunks with clean air and Plains biome so imported maps (skyblock/cities)
+// never sprout jarring terrain walls outside their pre-built boundaries.
+type VoidGenerator struct {
+	spawn *cube.Pos
+}
+
+func NewVoidGenerator(spawn *cube.Pos) *VoidGenerator {
+	return &VoidGenerator{spawn: spawn}
+}
+
+func (v *VoidGenerator) GenerateChunk(_ world.ChunkPos, c *chunk.Chunk) {
+	bID := uint32(biome.Plains{}.EncodeBiome())
+	minY := int16(c.Range().Min())
+	maxY := int16(c.Range().Max())
+	for x := uint8(0); x < 16; x++ {
+		for z := uint8(0); z < 16; z++ {
+			for y := minY; y <= maxY; y++ {
+				c.SetBiome(x, y, z, bID)
+			}
+		}
+	}
+}
+
+func (v *VoidGenerator) DefaultSpawn(_ world.Dimension) cube.Pos {
+	if v.spawn != nil {
+		return *v.spawn
+	}
+	return cube.Pos{0, 66, 0}
+}
+
+type flatLayerSpec struct {
+	BlockName string `json:"block_name"`
+	Count     int    `json:"count"`
+}
+
+type flatLayersPayload struct {
+	BlockLayers []flatLayerSpec `json:"block_layers"`
+}
+
+// FlatLayersGenerator builds flat world chunks matching Bedrock's FlatWorldLayers JSON.
+type FlatLayersGenerator struct {
+	layers []uint32
+	spawn  *cube.Pos
+	pal    uint32
+}
+
+func NewFlatLayersGenerator(flatLayersJSON string, spawn *cube.Pos) *FlatLayersGenerator {
+	br := world.DefaultBlockRegistry
+	br.Finalize()
+	var parsed flatLayersPayload
+	_ = json.Unmarshal([]byte(flatLayersJSON), &parsed)
+	var layers []uint32
+	for _, spec := range parsed.BlockLayers {
+		if spec.Count <= 0 {
+			continue
+		}
+		name := strings.TrimSpace(spec.BlockName)
+		if name == "" {
+			continue
+		}
+		if !strings.Contains(name, ":") {
+			name = "minecraft:" + name
+		}
+		props, _ := br.DefaultProperties(name)
+		rid, ok := br.StateToRuntimeID(name, props)
+		if !ok {
+			rid = br.BlockRuntimeID(block.Dirt{})
+		}
+		for i := 0; i < spec.Count && len(layers) < 384; i++ {
+			layers = append(layers, rid)
+		}
+	}
+	if len(layers) == 0 {
+		layers = []uint32{
+			br.BlockRuntimeID(block.Bedrock{}),
+			br.BlockRuntimeID(block.Dirt{}),
+			br.BlockRuntimeID(block.Dirt{}),
+			br.BlockRuntimeID(block.Grass{}),
+		}
+	}
+	return &FlatLayersGenerator{
+		layers: layers,
+		spawn:  spawn,
+		pal:    uint32(biome.Plains{}.EncodeBiome()),
+	}
+}
+
+func (f *FlatLayersGenerator) GenerateChunk(_ world.ChunkPos, c *chunk.Chunk) {
+	minY := int(c.Range().Min())
+	maxY := int(c.Range().Max())
+	for x := uint8(0); x < 16; x++ {
+		for z := uint8(0); z < 16; z++ {
+			for y := minY; y <= maxY; y++ {
+				c.SetBiome(x, int16(y), z, f.pal)
+			}
+			for i, rid := range f.layers {
+				y := minY + i
+				if y > maxY {
+					break
+				}
+				c.SetBlock(x, int16(y), z, 0, rid)
+			}
+		}
+	}
+}
+
+func (f *FlatLayersGenerator) DefaultSpawn(_ world.Dimension) cube.Pos {
+	if f.spawn != nil {
+		return *f.spawn
+	}
+	return cube.Pos{0, -64 + len(f.layers) + 1, 0}
 }
 
 func (g *NaturalGenerator) ensurePalette() {
@@ -246,6 +392,9 @@ func (g *NaturalGenerator) GenerateChunk(pos world.ChunkPos, c *chunk.Chunk) {
 }
 
 func (g *NaturalGenerator) DefaultSpawn(_ world.Dimension) cube.Pos {
+	if g.customSpawn != nil {
+		return *g.customSpawn
+	}
 	if g.worldType == "flat" {
 		return cube.Pos{0, -58, 0}
 	}
@@ -289,10 +438,13 @@ func (g *NaturalGenerator) columnProfile(wx, wz, seaLevel int) (height int, biom
 	detail := fbm2(g.seed+909, float64(wx)*0.03, float64(wz)*0.03, 2)
 
 	base := 64.0 + cont*22.0 + detail*5.0
+	if g.gentleBorder {
+		base = 64.0 + cont*8.0 + detail*2.5
+	}
 	switch {
 	case base < float64(seaLevel-2):
 		return int(math.Round(base)), 5, g.pal.oceanBiome
-	case cont > 0.42:
+	case !g.gentleBorder && cont > 0.42:
 		mountainBoost := (cont - 0.42) * 58.0
 		return int(math.Round(base + mountainBoost)), 4, g.pal.mountainBiome
 	case temp > 0.25 && moist < -0.05:

@@ -48,8 +48,8 @@ const panelHTML = `<!DOCTYPE html>
 <div class="wrap">
   <header>
     <div>
-      <h1>MineHost Bedrock — Painel Local no PC (Windows)</h1>
-      <div class="sub">Crie mundos, teste conexões, escolha a versão do Minecraft e exporte em <code>.mcworld</code> para o LG K40S.</div>
+      <h1 id="appTitle">MineHost Bedrock — App &amp; Painel no Computador</h1>
+      <div class="sub">Crie mundos, jogue com amigos de fora da rede (Playit.gg / UPnP), teste conexões e exporte em <code>.mcworld</code>.</div>
     </div>
     <div class="pills">
       <span id="pMain" class="pill">Principal: STOPPED</span>
@@ -83,14 +83,16 @@ const panelHTML = `<!DOCTYPE html>
       <div id="pingBox" class="sub">Clique abaixo para testar RakNet UDP e NetherNet TCP 1.26 na porta fixa.</div>
       <div class="row">
         <button class="sec" onclick="testPing()">Testar Conexão Real (NetherNet 1.26 + RakNet)</button>
-        <button class="sec" onclick="fixFirewall()">Liberar Portas no Firewall do Windows (1 Clique)</button>
+        <button id="fwBtn" class="sec" onclick="fixFirewall()">Liberar Portas no Firewall (1 Clique)</button>
+        <button class="sec" onclick="testUpnp()">Abrir Porta no Roteador (UPnP + Teste CGNAT)</button>
       </div>
       <div id="fwBox" class="sub"></div>
+      <div id="upnpBox" class="sub"></div>
     </div>
 
     <div class="card" style="border-color: rgba(16,185,129,0.45)">
-      <h2>Modo Conexão Rápida (Estilo BoraGG — Sem Abrir Porta)</h2>
-      <div class="sub">Crie um endereço público instantâneo via Playit.gg para amigos de qualquer Wi-Fi/4G entrarem sem mexer no roteador (contorna CGNAT, Firewall Público e Isolamento de Wi-Fi).</div>
+      <h2>Amigos Fora da Rede — Modo Conexão Rápida (Estilo BoraGG)</h2>
+      <div class="sub"><b>Passo 1:</b> Clique em <b>1-Clique Ativar Link Público</b>.<br><b>Passo 2:</b> Na 1ª vez, abra o link <code>playit.gg/claim/...</code> e clique em <b>Add Tunnel &rarr; Minecraft Bedrock (UDP+TCP) &rarr; porta 19132</b>.<br><b>Passo 3:</b> Copie o endereço <code>...ply.gg:porta</code> gerado e mande para seus amigos (funciona mesmo com CGNAT sem mexer no roteador!).</div>
       <div class="row">
         <button onclick="startTunnel()">1-Clique Ativar Link Público</button>
         <button class="sec" onclick="post('/api/tunnel/stop')">Desligar Túnel</button>
@@ -119,10 +121,12 @@ const panelHTML = `<!DOCTYPE html>
         <button type="button" class="sec" onclick="copyInvite(false)">Copiar Convite Wi-Fi p/ WhatsApp</button>
         <a id="mcDeepLan" href="#" style="text-decoration:none"><button type="button" class="sky">Abrir Direto no Minecraft (LAN)</button></a>
       </div>
-      <label>Se jogar no Minecraft do mesmo PC (Loopback), o botão Firewall acima já libera automaticamente ou use:
-        <input id="uwpCmd" readonly value='CheckNetIsolation LoopbackExempt -a -n="Microsoft.MinecraftUWP_8wekyb3d8bbwe"'>
-      </label>
-      <button class="sec" onclick="copyText('uwpCmd')">Copiar Comando Loopback</button>
+      <div id="uwpWrap">
+        <label>Se jogar no Minecraft do mesmo PC (Loopback), o botão Firewall acima já libera automaticamente ou use:
+          <input id="uwpCmd" readonly value='CheckNetIsolation LoopbackExempt -a -n="Microsoft.MinecraftUWP_8wekyb3d8bbwe"'>
+        </label>
+        <button class="sec" onclick="copyText('uwpCmd')">Copiar Comando Loopback</button>
+      </div>
     </div>
   </section>
 
@@ -183,6 +187,14 @@ const panelHTML = `<!DOCTYPE html>
       <h2>Versão do Minecraft Bedrock &amp; Porta Fixa</h2>
       <label>Versão do Servidor (da mais nova até 1.21.40)
         <select id="sVer"></select>
+      </label>
+      <label>Modo de Chunks em Mapas Importados (.mcworld)
+        <select id="sImportedMode">
+          <option value="auto">Automático (Preservar seed/plano do mapa + reparar chunks)</option>
+          <option value="void">Sem Gerar Terreno Novo (Borda Void — ideal p/ Skyblock/Cidades)</option>
+          <option value="flat">Superplano ao redor do mapa</option>
+          <option value="natural">Terreno Natural suave ao redor do mapa</option>
+        </select>
       </label>
       <label>Porta Externa Fixa (padrão 19132 — não muda ao desligar)
         <input id="sPort" type="number" min="1024" max="65535" value="19132">
@@ -332,6 +344,7 @@ async function deleteWorld(folder) { await post('/api/worlds/delete', { folder }
 async function saveSettings() {
   const s = Object.assign({}, lastState.settings);
   s.minecraft_version = document.getElementById('sVer').value;
+  s.imported_chunk_mode = document.getElementById('sImportedMode').value;
   s.external_port = parseInt(document.getElementById('sPort').value, 10) || 19132;
   s.server_name = document.getElementById('sName').value;
   s.motd = document.getElementById('sMotd').value;
@@ -375,11 +388,21 @@ async function testPing() {
 
 async function fixFirewall() {
   const fw = document.getElementById('fwBox');
-  fw.textContent = 'Abrindo confirmação do Windows (UAC) para liberar portas...';
-  const res = await fetch('/api/windows/fix-firewall', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  fw.textContent = 'Configurando regras de firewall...';
+  const res = await fetch('/api/system/fix-firewall', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
   const d = await res.json().catch(() => ({}));
   fw.style.color = d.ok ? 'var(--emerald)' : 'var(--red)';
   fw.textContent = d.ok ? d.message : (d.error || 'Falha ao configurar firewall');
+}
+
+async function testUpnp() {
+  const box = document.getElementById('upnpBox');
+  box.style.color = 'var(--muted)';
+  box.textContent = 'Procurando roteador UPnP e testando CGNAT...';
+  const res = await fetch('/api/network/upnp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  const d = await res.json().catch(() => ({}));
+  box.style.color = (d.success && !d.is_cgnat) ? 'var(--emerald)' : 'var(--amber)';
+  box.textContent = d.message || 'Falha ao testar UPnP.';
 }
 
 async function startTunnel() {
@@ -445,12 +468,25 @@ async function refresh() {
   const errB = document.getElementById('errBanner');
   if (d.last_error) { errB.textContent = d.last_error; errB.classList.remove('hide'); } else { errB.classList.add('hide'); }
 
+  const isLinux = d.os === 'linux';
+  document.getElementById('appTitle').textContent = isLinux
+    ? 'MineHost Bedrock — App Linux (Servidor Dedicado)'
+    : 'MineHost Bedrock — Painel Local no PC (Windows)';
+  document.getElementById('fwBtn').textContent = isLinux
+    ? 'Liberar Portas no Firewall Linux (1 Clique)'
+    : 'Liberar Portas no Firewall do Windows (1 Clique)';
+  document.getElementById('uwpWrap').classList.toggle('hide', isLinux);
+
   const port = d.settings.external_port;
   const lan0 = (d.lan_ips && d.lan_ips[0]) || '127.0.0.1';
   const ips = (d.lan_ips && d.lan_ips.length) ? d.lan_ips.map(ip => '<code>' + esc(ip) + ':' + port + '</code>').join(' &bull; ') : '<code>127.0.0.1:' + port + '</code>';
+  const vpnLine = (d.vpn_ips && d.vpn_ips.length)
+    ? '<b>Rede VPN (Tailscale / ZeroTier / Radmin):</b> ' + d.vpn_ips.map(ip => '<code>' + esc(ip) + ':' + port + '</code>').join(' &bull; ') + '<br>'
+    : '';
   document.getElementById('connInfo').innerHTML =
     '<b>Descoberta Automática (aba Amigos/LAN):</b> Ativa na porta <code>UDP 7551</code><br>' +
     '<b>Celular/Amigos no mesmo Wi-Fi:</b> ' + ips + '<br>' +
+    vpnLine +
     '<b>Minecraft no mesmo PC:</b> <code>127.0.0.1:' + port + '</code><br>' +
     '<b>Versão ativa:</b> <code>' + esc(d.settings.minecraft_version) + '</code> &bull; <b>Porta Fixa:</b> ' + port + ' (Roteamento atual: <b>' + esc(d.proxy_target.toUpperCase()) + '</b>)';
   document.getElementById('mcDeepLan').href = 'minecraft://?addExternalServer=' + encodeURIComponent(d.settings.server_name || 'MineHost') + '|' + lan0 + ':' + port;
@@ -483,6 +519,7 @@ async function refresh() {
       });
     }
     sel.value = d.settings.minecraft_version;
+    document.getElementById('sImportedMode').value = d.settings.imported_chunk_mode || 'auto';
     document.getElementById('sPort').value = d.settings.external_port;
     document.getElementById('sName').value = d.settings.server_name;
     document.getElementById('sMotd').value = d.settings.motd;

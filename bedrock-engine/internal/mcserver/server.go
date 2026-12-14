@@ -80,6 +80,7 @@ type Config struct {
 	Gamerules          Gamerules `json:"gamerules"`
 	MaxRamMB           int       `json:"max_ram_mb"`
 	MinecraftVersion   string    `json:"minecraft_version,omitempty"`
+	ImportedChunkMode  string    `json:"imported_chunk_mode,omitempty"`
 }
 
 type mainPlayerHandler struct {
@@ -193,7 +194,11 @@ func Run(ctx context.Context, cfgPath string) error {
 
 	fmt.Println("[MINEHOST_PHASE] 15 PREPARING_ENV")
 	_ = os.MkdirAll(cfg.WorldDir, 0755)
-	_ = os.MkdirAll(cfg.PlayersDir, 0755)
+	playersDir := cfg.PlayersDir
+	if strings.TrimSpace(playersDir) != "" {
+		playersDir = filepath.Join(playersDir, "world_"+sanitizeWorldKey(filepath.Base(cfg.WorldDir)))
+		_ = os.MkdirAll(playersDir, 0755)
+	}
 	_ = os.MkdirAll(cfg.ConfigDir, 0755)
 	_ = os.MkdirAll(cfg.PluginsDir, 0755)
 	_ = os.MkdirAll(filepath.Join(cfg.AddonsDir, "resource_packs"), 0755)
@@ -221,17 +226,49 @@ func Run(ctx context.Context, cfgPath string) error {
 	if serr := SanitizeLevelDat(cfg.WorldDir); serr != nil {
 		logger.Warn("aviso ao sanitizar level.dat", "err", serr)
 	}
-	worldProv, err := mcdb.Config{Log: logger}.Open(cfg.WorldDir)
+	meta := ReadWorldMeta(cfg.WorldDir)
+	scanStats, rerr := RepairImportedWorldChunks(cfg.WorldDir, world.DefaultBlockRegistry, logger)
+	if rerr != nil {
+		logger.Warn("aviso ao verificar chunks do mundo", "err", rerr)
+	}
+	fmt.Printf("[MINEHOST_WORLD_INFO] imported=%v chunks=%d repaired_subs=%d repaired_biomes=%d cleaned_borders=%d generator=%d spawn=%d,%d,%d\n",
+		meta.IsImported, scanStats.TotalChunks, scanStats.RepairedSubChunks, scanStats.RepairedBiomes,
+		scanStats.CleanedBorderStubs, meta.Generator, meta.SpawnPos.X(), meta.SpawnPos.Y(), meta.SpawnPos.Z())
+
+	mcdbProv, err := mcdb.Config{Log: logger}.Open(cfg.WorldDir)
 	if err != nil {
 		return fmt.Errorf("abrir mundo em %s: %w", cfg.WorldDir, err)
 	}
-	playerProv, err := playerdb.NewProvider(cfg.PlayersDir)
+	worldProv := NewResilientProvider(mcdbProv, logger)
+	playerProv, err := playerdb.NewProvider(playersDir)
 	if err != nil {
 		_ = worldProv.Close()
 		return fmt.Errorf("abrir dados dos jogadores: %w", err)
 	}
 	seedInt := worldgen.ParseSeed(cfg.Seed)
-	gen := worldgen.New(seedInt, cfg.WorldType, cfg.GenerateStructures)
+	if meta.IsImported && meta.HasSeed {
+		seedInt = meta.RandomSeed
+	}
+	genType := cfg.WorldType
+	if meta.IsImported {
+		mode := strings.ToLower(strings.TrimSpace(cfg.ImportedChunkMode))
+		switch mode {
+		case "void", "flat", "natural":
+			genType = mode
+		default:
+			if meta.Generator == 2 {
+				genType = "flat"
+			} else {
+				genType = "natural"
+			}
+		}
+	}
+	var spawnPtr *cube.Pos
+	if meta.IsImported && meta.HasSpawn {
+		sp := meta.SpawnPos
+		spawnPtr = &sp
+	}
+	gen := worldgen.NewForWorld(seedInt, genType, cfg.GenerateStructures, meta.IsImported, meta.FlatWorldLayers, spawnPtr)
 
 	fmt.Println("[MINEHOST_PHASE] 75 LOADING_ADDONS")
 	packs := loadResourcePacks(filepath.Join(cfg.AddonsDir, "resource_packs"), logger)
@@ -825,4 +862,23 @@ func applyDefaults(cfg *Config) {
 	if cfg.MaxRamMB <= 0 {
 		cfg.MaxRamMB = 384
 	}
+	if strings.TrimSpace(cfg.ImportedChunkMode) == "" {
+		cfg.ImportedChunkMode = "auto"
+	}
+}
+
+func sanitizeWorldKey(raw string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	out := strings.Trim(b.String(), "_")
+	if out == "" {
+		return "world"
+	}
+	return out
 }

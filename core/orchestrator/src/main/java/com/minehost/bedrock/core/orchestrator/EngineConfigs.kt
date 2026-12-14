@@ -86,5 +86,6 @@ data class ServerWireConfig(
     val resources_required: Boolean = false,
     val gamerules: GamerulesWire,
     val max_ram_mb: Int = 384,
-    val minecraft_version: String = "1.26.70"
+    val minecraft_version: String = "1.26.70",
+    val imported_chunk_mode: String = "auto"
 )

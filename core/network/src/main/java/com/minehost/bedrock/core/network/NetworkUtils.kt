@@ -1,5 +1,8 @@
 package com.minehost.bedrock.core.network
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import java.net.DatagramSocket
 import java.net.Inet4Address
@@ -17,7 +20,7 @@ data class LocalAddresses(
 
 object NetworkUtils {
 
-    fun detectLocalAddresses(): LocalAddresses {
+    fun detectLocalAddresses(context: Context? = null): LocalAddresses {
         var wifiIp: String? = null
         var hotspotIp: String? = null
         val all = mutableListOf<String>()
@@ -31,7 +34,7 @@ object NetworkUtils {
                 val addrs = nif.inetAddresses
                 while (addrs.hasMoreElements()) {
                     val addr = addrs.nextElement()
-                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
                         val ip = addr.hostAddress ?: continue
                         all += ip
                         when {
@@ -40,6 +43,30 @@ object NetworkUtils {
                             }
                             name.startsWith("wlan") || name.startsWith("eth") -> {
                                 if (wifiIp == null) wifiIp = ip
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (context != null) {
+            runCatching {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                if (cm != null) {
+                    @Suppress("DEPRECATION")
+                    val nets = (listOfNotNull(cm.activeNetwork) + cm.allNetworks.toList()).distinct()
+                    for (net in nets) {
+                        val caps = cm.getNetworkCapabilities(net)
+                        val props = cm.getLinkProperties(net) ?: continue
+                        val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                        for (la in props.linkAddresses) {
+                            val addr = la.address
+                            if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                                val ip = addr.hostAddress ?: continue
+                                all += ip
+                                if (isWifi && wifiIp == null) {
+                                    wifiIp = ip
+                                }
                             }
                         }
                     }

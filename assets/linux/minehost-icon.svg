@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <rect width="128" height="128" rx="24" fill="#0b1116"/>
+  <rect x="16" y="16" width="96" height="96" rx="16" fill="#121b23" stroke="#10b981" stroke-width="4"/>
+  <!-- Grass top -->
+  <path d="M28 40 L64 24 L100 40 L64 56 Z" fill="#10b981"/>
+  <!-- Left dirt face -->
+  <path d="M28 40 L64 56 L64 98 L28 82 Z" fill="#334155"/>
+  <!-- Right dirt face -->
+  <path d="M100 40 L64 56 L64 98 L100 82 Z" fill="#1e293b"/>
+  <!-- Grass overhang accents -->
+  <path d="M28 40 L64 56 L64 66 L54 61 L48 67 L38 61 L28 52 Z" fill="#059669"/>
+  <path d="M100 40 L64 56 L64 66 L74 61 L82 67 L90 60 L100 52 Z" fill="#047857"/>
+  <!-- Signal waves -->
+  <circle cx="98" cy="30" r="6" fill="#38bdf8"/>
+</svg>

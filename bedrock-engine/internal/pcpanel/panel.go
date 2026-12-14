@@ -33,11 +33,12 @@ import (
 	"minehost/bedrock-engine/internal/proxy"
 )
 
-// Options configures the local Web Control Panel for PC testing & world prep.
+// Options configures the local Web Control Panel / Desktop App for PC & Linux.
 type Options struct {
 	DataDir     string
 	Addr        string
 	OpenBrowser bool
+	AppMode     bool
 }
 
 // Settings holds persisted server/lobby configuration in <DataDir>/server/pc_settings.json.
@@ -56,6 +57,7 @@ type Settings struct {
 	GameMode           string             `json:"gamemode"`
 	Difficulty         string             `json:"difficulty"`
 	WorldType          string             `json:"world_type"`
+	ImportedChunkMode  string             `json:"imported_chunk_mode"`
 	Seed               string             `json:"seed"`
 	GenerateStructures bool               `json:"generate_structures"`
 	XboxAuth           bool               `json:"xbox_auth"`
@@ -84,6 +86,7 @@ func defaultSettings() Settings {
 		GameMode:           "survival",
 		Difficulty:         "normal",
 		WorldType:          "natural",
+		ImportedChunkMode:  "auto",
 		Seed:               "404040",
 		GenerateStructures: true,
 		XboxAuth:           false,
@@ -399,6 +402,9 @@ func (m *Manager) loadOrInitSettings() {
 	if s.ActiveWorldFolder == "" {
 		s.ActiveWorldFolder = "world"
 	}
+	if strings.TrimSpace(s.ImportedChunkMode) == "" {
+		s.ImportedChunkMode = "auto"
+	}
 	m.settings = s
 	_ = m.saveSettingsLocked()
 }
@@ -452,6 +458,7 @@ func (m *Manager) buildServerConfig(s Settings, worldDir string) mcserver.Config
 		Gamerules:          s.Gamerules,
 		MaxRamMB:           s.RamLimitMB,
 		MinecraftVersion:   s.MinecraftVersion,
+		ImportedChunkMode:  s.ImportedChunkMode,
 	}
 }
 
@@ -629,9 +636,12 @@ func (m *Manager) confirmMainReady() {
 	m.proxyTarget = "main"
 	m.mu.Unlock()
 
+	pubHost, pubPort := m.tunnelMgr.PublicHostPort()
 	_, _ = ipc.PostJSON(nil, "http://"+m.lobbyCtrlAddr+"/transfer-all", m.token, map[string]any{
 		"fallback_host": preferredLanIP(),
 		"fallback_port": extPort,
+		"public_host":   pubHost,
+		"public_port":   pubPort,
 		"message":       "Conectando ao servidor principal!",
 	})
 }
@@ -797,8 +807,42 @@ func listLanIPs() []string {
 		}
 		for _, a := range addrs {
 			if ipn, ok := a.(*net.IPNet); ok {
-				if v4 := ipn.IP.To4(); v4 != nil && !v4.IsLoopback() {
+				if v4 := ipn.IP.To4(); v4 != nil && !v4.IsLoopback() && !v4.IsLinkLocalUnicast() {
 					ips = append(ips, v4.String())
+				}
+			}
+		}
+	}
+	return ips
+}
+
+func listVpnIPs() []string {
+	var ips []string
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ips
+	}
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		lowerName := strings.ToLower(ifc.Name)
+		isVpnName := strings.Contains(lowerName, "tailscale") ||
+			strings.Contains(lowerName, "zt") ||
+			strings.Contains(lowerName, "zerotier") ||
+			strings.Contains(lowerName, "radmin") ||
+			strings.Contains(lowerName, "hamachi") ||
+			strings.Contains(lowerName, "wg")
+		for _, a := range addrs {
+			if ipn, ok := a.(*net.IPNet); ok {
+				if v4 := ipn.IP.To4(); v4 != nil && !v4.IsLoopback() {
+					if isVpnName || isVPNInterfaceIP(v4) {
+						ips = append(ips, v4.String())
+					}
 				}
 			}
 		}
@@ -941,8 +985,8 @@ func Run(ctx context.Context, opts Options) error {
 	fmt.Printf(" Pasta de dados: %s\n", mgr.dataDir)
 	fmt.Printf("=======================================================\n\n")
 
-	if opts.OpenBrowser && runtime.GOOS == "windows" {
-		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", panelURL).Start()
+	if opts.OpenBrowser {
+		openDesktopPanel(panelURL, opts.AppMode)
 	}
 
 	<-ctx.Done()
@@ -971,6 +1015,8 @@ func (m *Manager) routes() http.Handler {
 		lastErr := m.lastError
 		m.mu.Unlock()
 		ipc.WriteJSON(w, http.StatusOK, map[string]any{
+			"os":             runtime.GOOS,
+			"arch":           runtime.GOARCH,
 			"hosting_active": hosting,
 			"proxy_state":    m.proxyProc.State(),
 			"lobby_state":    m.lobbyProc.State(),
@@ -978,6 +1024,7 @@ func (m *Manager) routes() http.Handler {
 			"proxy_target":   target,
 			"last_error":     lastErr,
 			"lan_ips":        listLanIPs(),
+			"vpn_ips":        listVpnIPs(),
 			"settings":       s,
 			"versions":       bedrocknet.CatalogVersions(),
 			"tunnel":         m.tunnelMgr.Snapshot(),
@@ -1039,7 +1086,7 @@ func (m *Manager) routes() http.Handler {
 		ipc.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 
-	mux.HandleFunc("/api/windows/fix-firewall", func(w http.ResponseWriter, r *http.Request) {
+	fixFwHandler := func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
@@ -1047,6 +1094,17 @@ func (m *Manager) routes() http.Handler {
 		m.mu.Lock()
 		port := m.settings.ExternalPort
 		m.mu.Unlock()
+		if runtime.GOOS == "linux" {
+			if err := m.fixLinuxFirewall(port); err != nil {
+				ipc.WriteJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			ipc.WriteJSON(w, http.StatusOK, map[string]any{
+				"ok":      true,
+				"message": fmt.Sprintf("Portas TCP/UDP %d, UDP 7551 (LAN) e UDP 29233-29234 liberadas no Firewall do Linux!", port),
+			})
+			return
+		}
 		if err := m.fixWindowsFirewall(port); err != nil {
 			ipc.WriteJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 			return
@@ -1055,6 +1113,20 @@ func (m *Manager) routes() http.Handler {
 			"ok":      true,
 			"message": fmt.Sprintf("Portas TCP/UDP %d, UDP 7551 (LAN) e Loopback liberados no Firewall do Windows!", port),
 		})
+	}
+	mux.HandleFunc("/api/system/fix-firewall", fixFwHandler)
+	mux.HandleFunc("/api/windows/fix-firewall", fixFwHandler)
+
+	mux.HandleFunc("/api/network/upnp", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		m.mu.Lock()
+		port := m.settings.ExternalPort
+		m.mu.Unlock()
+		res := MapUPnPAndCheckCGNAT(preferredLanIP(), port)
+		ipc.WriteJSON(w, http.StatusOK, res)
 	})
 
 	mux.HandleFunc("/api/hosting/start", func(w http.ResponseWriter, r *http.Request) {
@@ -1292,10 +1364,74 @@ func (m *Manager) routes() http.Handler {
 				}
 			}
 		}
+		_ = os.Remove(filepath.Join(targetDir, "db", "LOCK"))
 		_ = mcserver.SanitizeLevelDat(targetDir)
 		ipc.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "folder": folder})
 	})
 	return mux
+}
+
+func openDesktopPanel(panelURL string, appMode bool) {
+	if runtime.GOOS == "linux" {
+		if appMode {
+			browsers := []string{"google-chrome", "chromium", "chromium-browser", "brave-browser", "microsoft-edge", "vivaldi"}
+			for _, b := range browsers {
+				if p, err := exec.LookPath(b); err == nil {
+					_ = exec.Command(p, "--app="+panelURL, "--class=MineHostBedrock").Start()
+					return
+				}
+			}
+		}
+		_ = exec.Command("xdg-open", panelURL).Start()
+		return
+	}
+	if runtime.GOOS == "windows" {
+		if appMode {
+			candidates := []string{
+				`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
+				`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
+				`C:\Program Files\Google\Chrome\Application\chrome.exe`,
+			}
+			for _, p := range candidates {
+				if _, err := os.Stat(p); err == nil {
+					_ = exec.Command(p, "--app="+panelURL).Start()
+					return
+				}
+			}
+		}
+		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", panelURL).Start()
+	}
+}
+
+func (m *Manager) fixLinuxFirewall(port int) error {
+	if runtime.GOOS != "linux" {
+		return errors.New("regra de firewall Linux disponível apenas no Linux")
+	}
+	if port < 1024 || port > 65535 {
+		port = 19132
+	}
+	cmdStr := fmt.Sprintf(
+		"if command -v ufw >/dev/null 2>&1; then ufw allow %d/udp; ufw allow %d/tcp; ufw allow 7551/udp; ufw allow 29233:29234/udp; "+
+			"elif command -v firewall-cmd >/dev/null 2>&1; then firewall-cmd --add-port=%d/udp --permanent; firewall-cmd --add-port=%d/tcp --permanent; firewall-cmd --add-port=7551/udp --permanent; firewall-cmd --add-port=29233-29234/udp --permanent; firewall-cmd --reload; "+
+			"elif command -v iptables >/dev/null 2>&1; then iptables -I INPUT -p udp --dport %d -j ACCEPT; iptables -I INPUT -p tcp --dport %d -j ACCEPT; iptables -I INPUT -p udp --dport 7551 -j ACCEPT; iptables -I INPUT -p udp --dport 29233:29234 -j ACCEPT; "+
+			"else exit 127; fi",
+		port, port, port, port, port, port,
+	)
+	if os.Geteuid() == 0 {
+		out, err := exec.Command("sh", "-c", cmdStr).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("falha ao configurar firewall Linux (%v): %s", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	if _, err := exec.LookPath("pkexec"); err == nil {
+		out, err := exec.Command("pkexec", "sh", "-c", cmdStr).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("pkexec/firewall falhou (%v): %s (ou execute ./Liberar-Portas-Firewall-Linux.sh)", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	return errors.New("pkexec não encontrado. Execute ./Liberar-Portas-Firewall-Linux.sh no terminal com sudo")
 }
 
 func (m *Manager) fixWindowsFirewall(port int) error {

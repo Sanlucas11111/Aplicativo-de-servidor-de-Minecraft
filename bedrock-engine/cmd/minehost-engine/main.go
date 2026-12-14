@@ -47,12 +47,14 @@ func main() {
 		fs := flag.NewFlagSet("panel", flag.ExitOnError)
 		dataDir := fs.String("data-dir", "./pc-data", "directory for worlds, configs and backups")
 		addr := fs.String("addr", "127.0.0.1:8088", "HTTP listen address for web control panel")
-		openBrowser := fs.Bool("open-browser", false, "open browser automatically on Windows")
+		openBrowser := fs.Bool("open-browser", false, "open browser automatically on desktop")
+		appMode := fs.Bool("app-mode", true, "open as standalone desktop app window when supported")
 		_ = fs.Parse(os.Args[2:])
 		if err := pcpanel.Run(ctx, pcpanel.Options{
 			DataDir:     *dataDir,
 			Addr:        *addr,
 			OpenBrowser: *openBrowser,
+			AppMode:     *appMode,
 		}); err != nil {
 			fmt.Fprintf(os.Stderr, "[MINEHOST_FATAL] %v\n", err)
 			os.Exit(1)
