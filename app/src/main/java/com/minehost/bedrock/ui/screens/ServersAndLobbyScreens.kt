@@ -175,9 +175,9 @@ fun MainServerScreen(
             Text("Transporte Bedrock")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val labels = mapOf(
-                    TransportMode.RAKNET to "RakNet UDP (Padrão)",
-                    TransportMode.DUAL to "Dual (RakNet + NetherNet)",
-                    TransportMode.NETHERNET to "NetherNet WebRTC"
+                    TransportMode.DUAL to "Dual: NetherNet 1.26 + RakNet (Recomendado)",
+                    TransportMode.RAKNET to "RakNet UDP (Legado)",
+                    TransportMode.NETHERNET to "Somente NetherNet 1.26"
                 )
                 TransportMode.entries.forEach { mode ->
                     FilterChip(

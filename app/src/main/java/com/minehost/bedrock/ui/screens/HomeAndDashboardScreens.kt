@@ -242,10 +242,10 @@ fun HomeScreen(
                 Text("Hotspot Roteador: $hp:${profile.externalPort}", style = MaterialTheme.typography.bodySmall)
             }
             if (tunnelState.publicAddress != null) {
-                Text("Rede Local (LAN): ${localAddresses.preferredIp}:${profile.externalPort}", style = MaterialTheme.typography.bodySmall)
+                Text("Rede Local (LAN + UDP 7551): ${localAddresses.preferredIp}:${profile.externalPort}", style = MaterialTheme.typography.bodySmall)
             } else {
                 Text(
-                    "Modo Wi-Fi/LAN ativo. Para amigos em outra internet, configure FRP ou Playit em Rede.",
+                    "Descoberta LAN (UDP 7551) + Modo Dual 1.26 ativos! Aparece na aba Amigos/Mundos do Wi-Fi ou adicione ${localAddresses.preferredIp}:${profile.externalPort}. Para amigos fora do Wi-Fi (estilo BoraGG), ative um Túnel em Rede.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -265,13 +265,13 @@ fun HomeScreen(
                         val parts = preferredAddr.split(":")
                         val h = parts.firstOrNull() ?: localAddresses.preferredIp
                         val p = parts.getOrNull(1)?.toIntOrNull() ?: profile.externalPort
-                        shareText(context, "Entre no meu servidor Minecraft Bedrock!\nEndereço: $h\nPorta: $p")
+                        shareText(context, "Entre no meu servidor Minecraft Bedrock (${stripMinecraftCodes(profile.name)})!\nEndereço: $h\nPorta: $p")
                     },
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Default.Share, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Enviar", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    Text("WhatsApp", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
                 CompactButton(
                     onClick = {

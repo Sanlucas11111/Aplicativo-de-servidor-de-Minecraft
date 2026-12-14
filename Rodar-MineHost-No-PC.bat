@@ -7,13 +7,17 @@ set "ZIP=%BASE%dist\minehost-pc-windows-amd64.zip"
 set "BIN_DIR=%BASE%pc-bin"
 set "EXE=%BIN_DIR%\minehost-pc.exe"
 
-if exist "%EXE%" goto ready
-if not exist "%ZIP%" goto missing_zip
+if not exist "%ZIP%" goto check_existing
 
-echo Extraindo motor Windows MineHost Bedrock pela primeira vez...
+echo Atualizando/extraindo motor Windows MineHost Bedrock...
 if not exist "%BIN_DIR%" mkdir "%BIN_DIR%"
 tar.exe -xf "%ZIP%" -C "%BIN_DIR%"
 if errorlevel 1 goto extract_fail
+goto ready
+
+:check_existing
+if exist "%EXE%" goto ready
+goto missing_zip
 
 :ready
 if /I "%~1"=="--check" goto check_ok
@@ -34,7 +38,7 @@ pause
 exit /b 1
 
 :extract_fail
-echo [ERRO] Falha ao extrair "%ZIP%".
+echo [ERRO] Falha ao extrair "%ZIP%" (verifique se o minehost-pc.exe nao esta aberto).
 if /I "%~1"=="--check" exit /b 1
 pause
 exit /b 1

@@ -16,6 +16,9 @@ import com.minehost.bedrock.core.model.ServerProfile
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 @Entity(tableName = "server_profiles")
 data class ServerProfileEntity(
@@ -127,9 +130,22 @@ object ProfileMapper {
     fun fromEntity(entity: ServerProfileEntity): ServerProfile {
         val raw = runCatching { json.decodeFromString<ServerProfile>(entity.jsonPayload) }
             .getOrElse { ServerProfile(id = entity.id, name = entity.name) }
+        val fileSchema = runCatching {
+            json.parseToJsonElement(entity.jsonPayload).jsonObject["schemaVersion"]?.jsonPrimitive?.intOrNull ?: 0
+        }.getOrDefault(0)
         val safeLobby = if (raw.lobbyPort in 19132..19140 || raw.lobbyPort == raw.externalPort) 29133 else raw.lobbyPort
         val safeMain = if (raw.mainPort in 19132..19140 || raw.mainPort == raw.externalPort || raw.mainPort == safeLobby) 29134 else raw.mainPort
-        return raw.copy(lobbyPort = safeLobby, mainPort = safeMain)
+        val migratedTransport = if (fileSchema < 2) {
+            com.minehost.bedrock.core.model.TransportMode.DUAL
+        } else {
+            raw.transportMode
+        }
+        return raw.copy(
+            schemaVersion = 2,
+            lobbyPort = safeLobby,
+            mainPort = safeMain,
+            transportMode = migratedTransport
+        )
     }
 }
 

@@ -42,6 +42,7 @@ type Options struct {
 
 // Settings holds persisted server/lobby configuration in <DataDir>/server/pc_settings.json.
 type Settings struct {
+	SchemaVersion      int                `json:"schema_version"`
 	ServerName         string             `json:"server_name"`
 	MOTD               string             `json:"motd"`
 	ExternalPort       int                `json:"external_port"`
@@ -69,6 +70,7 @@ type Settings struct {
 
 func defaultSettings() Settings {
 	return Settings{
+		SchemaVersion:      3,
 		ServerName:         "Mundo dos Amigos",
 		MOTD:               "MineHost Bedrock - PC Local",
 		ExternalPort:       19132,
@@ -86,7 +88,7 @@ func defaultSettings() Settings {
 		GenerateStructures: true,
 		XboxAuth:           false,
 		ActiveWorldFolder:  "world",
-		EnableTCP:          false,
+		EnableTCP:          true,
 		AutoWake:           true,
 		AutoStopMinutes:    10,
 		Gamerules: mcserver.Gamerules{
@@ -275,6 +277,7 @@ type Manager struct {
 	proxyProc *childProc
 	lobbyProc *childProc
 	mainProc  *childProc
+	tunnelMgr *tunnelManager
 
 	proxyCtrlAddr string
 	lobbyCtrlAddr string
@@ -302,6 +305,7 @@ func newManager(dataDir string) (*Manager, error) {
 		exePath:       exe,
 		token:         randomToken(),
 		proxyTarget:   "lobby",
+		tunnelMgr:     newTunnelManager(exe, absData),
 		proxyCtrlAddr: fmt.Sprintf("127.0.0.1:%d", freePort("tcp")),
 		lobbyCtrlAddr: fmt.Sprintf("127.0.0.1:%d", freePort("tcp")),
 		mainCtrlAddr:  fmt.Sprintf("127.0.0.1:%d", freePort("tcp")),
@@ -372,7 +376,16 @@ func (m *Manager) settingsPath() string {
 func (m *Manager) loadOrInitSettings() {
 	s := defaultSettings()
 	if raw, err := os.ReadFile(m.settingsPath()); err == nil {
+		var meta struct {
+			SchemaVersion int `json:"schema_version"`
+		}
+		_ = json.Unmarshal(raw, &meta)
 		_ = json.Unmarshal(raw, &s)
+		s.SchemaVersion = meta.SchemaVersion
+	}
+	if s.SchemaVersion < 3 {
+		s.EnableTCP = true
+		s.SchemaVersion = 3
 	}
 	if s.ExternalPort <= 0 {
 		s.ExternalPort = 19132
@@ -408,13 +421,18 @@ func (m *Manager) resolveWorldDir(folder string) string {
 
 func (m *Manager) buildServerConfig(s Settings, worldDir string) mcserver.Config {
 	netherAddr := ""
+	netherUDPPort := 0
 	if s.EnableTCP {
 		netherAddr = fmt.Sprintf("127.0.0.1:%d", s.MainPort)
+		netherUDPPort = s.MainPort + 100
 	}
+	discAddr := fmt.Sprintf("127.0.0.1:%d", s.MainPort+200)
 	return mcserver.Config{
 		ServerName:         s.MOTD,
 		ListenAddr:         fmt.Sprintf("127.0.0.1:%d", s.MainPort),
 		NetherNetAddr:      netherAddr,
+		NetherNetUDPPort:   netherUDPPort,
+		DiscoveryAddr:      discAddr,
 		IdentityKeyPath:    filepath.Join(m.dataDir, "keys", "server_identity_key.pem"),
 		ControlAddr:        m.mainCtrlAddr,
 		IPCToken:           m.token,
@@ -447,9 +465,27 @@ func (m *Manager) StartHosting() error {
 	m.lastError = ""
 	m.mu.Unlock()
 
+	lobbyNetherAddr := ""
+	lobbyNetherUDPPort := 0
+	lobbyWebRTCAddr := ""
+	mainWebRTCAddr := ""
+	if s.EnableTCP {
+		lobbyNetherAddr = fmt.Sprintf("127.0.0.1:%d", s.LobbyPort)
+		lobbyNetherUDPPort = s.LobbyPort + 100
+		lobbyWebRTCAddr = fmt.Sprintf("127.0.0.1:%d", s.LobbyPort+100)
+		mainWebRTCAddr = fmt.Sprintf("127.0.0.1:%d", s.MainPort+100)
+	}
+	lobbyDiscAddr := fmt.Sprintf("127.0.0.1:%d", s.LobbyPort+200)
+	mainDiscAddr := fmt.Sprintf("127.0.0.1:%d", s.MainPort+200)
+	idKeyPath := filepath.Join(m.dataDir, "keys", "server_identity_key.pem")
+
 	lobbyCfg := map[string]any{
 		"server_name":            s.ServerName + " (Lobby)",
 		"listen_addr":            fmt.Sprintf("127.0.0.1:%d", s.LobbyPort),
+		"nethernet_addr":         lobbyNetherAddr,
+		"nethernet_udp_port":     lobbyNetherUDPPort,
+		"discovery_addr":         lobbyDiscAddr,
+		"identity_key_path":      idKeyPath,
 		"control_addr":           m.lobbyCtrlAddr,
 		"ipc_token":              m.token,
 		"xbox_auth":              s.XboxAuth,
@@ -487,6 +523,12 @@ func (m *Manager) StartHosting() error {
 		ExternalPort:        s.ExternalPort,
 		LobbyAddr:           fmt.Sprintf("127.0.0.1:%d", s.LobbyPort),
 		MainAddr:            fmt.Sprintf("127.0.0.1:%d", s.MainPort),
+		LobbyWebRTCAddr:     lobbyWebRTCAddr,
+		MainWebRTCAddr:      mainWebRTCAddr,
+		EnableLANDiscovery:  true,
+		DiscoveryPort:       7551,
+		LobbyDiscoveryAddr:  lobbyDiscAddr,
+		MainDiscoveryAddr:   mainDiscAddr,
 		ControlAddr:         m.proxyCtrlAddr,
 		OrchestratorWakeURL: fmt.Sprintf("http://127.0.0.1:%d/api/v1/wake", m.wakePort),
 		IPCToken:            m.token,
@@ -554,6 +596,7 @@ func (m *Manager) StopMain() {
 
 func (m *Manager) StopAll() {
 	m.StopMain()
+	m.tunnelMgr.Stop()
 	m.proxyProc.Stop(3 * time.Second)
 	m.lobbyProc.Stop(3 * time.Second)
 	m.mu.Lock()
@@ -821,6 +864,27 @@ func ProbeRakNet(host string, port int, timeout time.Duration) (string, int64, e
 	return string(buf[35 : 35+slen]), lat, nil
 }
 
+// ProbeNetherNet queries GET http://host:port/v1/join to verify Bedrock 1.26+ NetherNet signaling.
+func ProbeNetherNet(host string, port int, timeout time.Duration) (string, int64, error) {
+	urlStr := fmt.Sprintf("http://%s/v1/join", net.JoinHostPort(host, strconv.Itoa(port)))
+	client := &http.Client{Timeout: timeout}
+	t0 := time.Now()
+	resp, err := client.Get(urlStr)
+	if err != nil {
+		return "", 0, err
+	}
+	defer resp.Body.Close()
+	lat := time.Since(t0).Milliseconds()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+	if err != nil {
+		return "", lat, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", lat, fmt.Errorf("HTTP %s", resp.Status)
+	}
+	return strings.TrimSpace(string(body)), lat, nil
+}
+
 // Run starts the PC local Web Control Panel and blocks until SIGINT/SIGTERM or context done.
 func Run(ctx context.Context, opts Options) error {
 	if opts.DataDir == "" {
@@ -916,10 +980,12 @@ func (m *Manager) routes() http.Handler {
 			"lan_ips":        listLanIPs(),
 			"settings":       s,
 			"versions":       bedrocknet.CatalogVersions(),
+			"tunnel":         m.tunnelMgr.Snapshot(),
 			"logs": map[string][]string{
-				"main":  m.mainProc.logs.Snapshot(),
-				"lobby": m.lobbyProc.logs.Snapshot(),
-				"proxy": m.proxyProc.logs.Snapshot(),
+				"main":   m.mainProc.logs.Snapshot(),
+				"lobby":  m.lobbyProc.logs.Snapshot(),
+				"proxy":  m.proxyProc.logs.Snapshot(),
+				"tunnel": m.tunnelMgr.logs.Snapshot(),
 			},
 		})
 	})
@@ -938,6 +1004,7 @@ func (m *Manager) routes() http.Handler {
 			next.ExternalPort = 19132
 		}
 		m.mu.Lock()
+		next.SchemaVersion = 3
 		next.LobbyPort = m.settings.LobbyPort
 		next.MainPort = m.settings.MainPort
 		next.ActiveWorldFolder = m.settings.ActiveWorldFolder
@@ -945,6 +1012,49 @@ func (m *Manager) routes() http.Handler {
 		_ = m.saveSettingsLocked()
 		m.mu.Unlock()
 		ipc.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("/api/tunnel/start", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			SecretKey string `json:"secret_key"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		m.mu.Lock()
+		port := m.settings.ExternalPort
+		m.mu.Unlock()
+		go func() { _ = m.tunnelMgr.Start(port, body.SecretKey) }()
+		ipc.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("/api/tunnel/stop", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		m.tunnelMgr.Stop()
+		ipc.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("/api/windows/fix-firewall", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		m.mu.Lock()
+		port := m.settings.ExternalPort
+		m.mu.Unlock()
+		if err := m.fixWindowsFirewall(port); err != nil {
+			ipc.WriteJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		ipc.WriteJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"message": fmt.Sprintf("Portas TCP/UDP %d, UDP 7551 (LAN) e Loopback liberados no Firewall do Windows!", port),
+		})
 	})
 
 	mux.HandleFunc("/api/hosting/start", func(w http.ResponseWriter, r *http.Request) {
@@ -995,13 +1105,34 @@ func (m *Manager) routes() http.Handler {
 	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
 		port := m.settings.ExternalPort
+		tcpOn := m.settings.EnableTCP
 		m.mu.Unlock()
-		motd, lat, err := ProbeRakNet("127.0.0.1", port, 2*time.Second)
-		if err != nil {
-			ipc.WriteJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
-			return
+		motd, rakLat, rakErr := ProbeRakNet("127.0.0.1", port, 2*time.Second)
+		nnStatus, nnLat, nnErr := "", int64(0), error(nil)
+		if tcpOn {
+			nnStatus, nnLat, nnErr = ProbeNetherNet("127.0.0.1", port, 2*time.Second)
 		}
-		ipc.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "motd": motd, "latency_ms": lat})
+		errMsg := ""
+		if rakErr != nil {
+			errMsg = rakErr.Error()
+		}
+		if tcpOn && nnErr != nil {
+			if errMsg != "" {
+				errMsg += " | "
+			}
+			errMsg += "NetherNet: " + nnErr.Error()
+		}
+		ipc.WriteJSON(w, http.StatusOK, map[string]any{
+			"ok":               rakErr == nil && (!tcpOn || nnErr == nil),
+			"raknet_ok":        rakErr == nil,
+			"nethernet_ok":     tcpOn && nnErr == nil,
+			"nethernet_needed": tcpOn,
+			"motd":             motd,
+			"nethernet_status": nnStatus,
+			"latency_ms":       rakLat,
+			"nethernet_ms":     nnLat,
+			"error":            errMsg,
+		})
 	})
 
 	mux.HandleFunc("/api/worlds", func(w http.ResponseWriter, r *http.Request) {
@@ -1165,4 +1296,38 @@ func (m *Manager) routes() http.Handler {
 		ipc.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "folder": folder})
 	})
 	return mux
+}
+
+func (m *Manager) fixWindowsFirewall(port int) error {
+	if runtime.GOOS != "windows" {
+		return errors.New("regra de firewall automática é apenas para Windows")
+	}
+	if port < 1024 || port > 65535 {
+		port = 19132
+	}
+	script := strings.Join([]string{
+		"@echo off",
+		fmt.Sprintf(`netsh advfirewall firewall delete rule name="MineHost Bedrock UDP %d" >nul 2>&1`, port),
+		fmt.Sprintf(`netsh advfirewall firewall delete rule name="MineHost Bedrock TCP %d" >nul 2>&1`, port),
+		fmt.Sprintf(`netsh advfirewall firewall delete rule name="MineHost Bedrock LAN 7551 UDP" >nul 2>&1`),
+		fmt.Sprintf(`netsh advfirewall firewall delete rule name="MineHost Bedrock WebRTC" >nul 2>&1`),
+		fmt.Sprintf(`netsh advfirewall firewall add rule name="MineHost Bedrock UDP %d" dir=in action=allow protocol=UDP localport=%d profile=any`, port, port),
+		fmt.Sprintf(`netsh advfirewall firewall add rule name="MineHost Bedrock TCP %d" dir=in action=allow protocol=TCP localport=%d profile=any`, port, port),
+		`netsh advfirewall firewall add rule name="MineHost Bedrock LAN 7551 UDP" dir=in action=allow protocol=UDP localport=7551 profile=any`,
+		`netsh advfirewall firewall add rule name="MineHost Bedrock WebRTC" dir=in action=allow protocol=UDP localport=29233-29234 profile=any`,
+		`CheckNetIsolation LoopbackExempt -a -n="Microsoft.MinecraftUWP_8wekyb3d8bbwe" >nul 2>&1`,
+	}, "\r\n") + "\r\n"
+
+	tmpBat := filepath.Join(os.TempDir(), "minehost_fix_firewall.bat")
+	if err := os.WriteFile(tmpBat, []byte(script), 0700); err != nil {
+		return err
+	}
+	defer os.Remove(tmpBat)
+
+	psCmd := fmt.Sprintf(`$p = Start-Process -FilePath cmd.exe -ArgumentList '/c', '"%s"' -Verb RunAs -PassThru -Wait -WindowStyle Hidden; exit $p.ExitCode`, tmpBat)
+	out, err := exec.Command("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", psCmd).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("elevação UAC/firewall falhou (%v): %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }

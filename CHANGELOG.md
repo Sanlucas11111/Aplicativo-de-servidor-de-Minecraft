@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.3.0] - 2026-12-13
+
+### Corrigido
+- **Erro `"Localizando servidor"` + `"Terracotta"` no Minecraft Bedrock 1.26.70:** o modo **Dual (`NetherNet + RakNet`)** agora vem ativo por padrão tanto no Painel PC (`pcpanel`, com migração automática de configurações anteriores) quanto no App Android (`TransportMode.DUAL`, `schemaVersion = 2`), respondendo na mesma porta fixa (`19132`) a `GET/POST /v1/join` (TCP), WebRTC STUN/DTLS (UDP via mux em `29233`/`29234` + candidato Proxy injetado no SDP) e RakNet UDP (`0x01`/`0x05`).
+- **Ligação de sockets UDP no Windows & Painel PC:** uso explícito de `udp4`/`tcp4` em endereços IPv4 e migração do `NewNetherNetSettingEngine` para incluir `127.0.0.1` + IPs IPv4 ativos com fallback seguro em interfaces virtuais.
+- **`Rodar-MineHost-No-PC.bat` desatualizado após upgrades:** agora extrai/atualiza `pc-bin/minehost-pc.exe` a partir de `dist/minehost-pc-windows-amd64.zip` sempre que o pacote `.zip` estiver presente.
+
+### Adicionado
+- **Descoberta Automática LAN (UDP `7551`):** proxy e servidores (`lobby` / `server`) anunciam automaticamente na rede local via `go-nethernet/discovery`, aparecendo direto na aba **Mundos / Amigos (LAN)** no mesmo Wi-Fi sem precisar digitar IP ou porta.
+- **Modo Conexão Rápida (Estilo BoraGG / Sem Abrir Porta):** integração nativa no Painel PC (`pcpanel/tunnel.go` com download automático do agente oficial assinado Playit.gg) e melhoria no App Android (`TunnelController`), com link de vinculação em 1 clique, convite pronto p/ WhatsApp e deep-link `minecraft://?addExternalServer=...`.
+- **Liberador de Firewall Windows em 1 Clique (`Liberar-Portas-Firewall-Windows.bat` + `/api/windows/fix-firewall`):** abre TCP/UDP `19132`, UDP `7551` (LAN) e UDP `29233-29234` em todos os perfis (`Domain, Private, Public`) + `CheckNetIsolation LoopbackExempt`.
+- **Verificador Real Dual-Protocolo:** teste de conexão no Painel PC e no App (`BedrockConnectionVerifier`) agora valida simultaneamente RakNet UDP e NetherNet HTTP `GET /v1/join`.
+- **Teste Ponta a Ponta Real em NetherNet:** `TestEndToEndNetherNetProxyLobbyWakeAndTransferToMainServer` validando conexão cliente `1.26.70` sobre WebRTC pelo Proxy single-port, Auto-Wake e `packet.Transfer` para o Servidor Principal.
+
 ## [1.2.0] - 2026-12-13
 
 ### Corrigido

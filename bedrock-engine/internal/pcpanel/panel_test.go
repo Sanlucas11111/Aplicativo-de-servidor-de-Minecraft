@@ -28,15 +28,32 @@ func TestPCPanelStatusAndWorldAPIs(t *testing.T) {
 		t.Fatalf("expected 200 on /api/status, got %d", rec.Code)
 	}
 	var st struct {
-		Settings Settings `json:"settings"`
-		Versions []any    `json:"versions"`
+		Settings Settings    `json:"settings"`
+		Versions []any       `json:"versions"`
+		Tunnel   TunnelState `json:"tunnel"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
 		t.Fatalf("decode /api/status: %v", err)
 	}
-	if st.Settings.ExternalPort != 19132 || !st.Settings.FixedPortLocked || len(st.Versions) < 15 {
-		t.Fatalf("unexpected status payload: port=%d locked=%v versions=%d",
-			st.Settings.ExternalPort, st.Settings.FixedPortLocked, len(st.Versions))
+	if st.Settings.ExternalPort != 19132 || !st.Settings.FixedPortLocked || !st.Settings.EnableTCP || st.Settings.SchemaVersion != 3 || len(st.Versions) < 15 {
+		t.Fatalf("unexpected status payload: port=%d locked=%v tcp=%v schema=%d versions=%d",
+			st.Settings.ExternalPort, st.Settings.FixedPortLocked, st.Settings.EnableTCP, st.Settings.SchemaVersion, len(st.Versions))
+	}
+	if st.Tunnel.Status != "OFFLINE" {
+		t.Fatalf("unexpected initial tunnel status: %+v", st.Tunnel)
+	}
+
+	// Regression check: legacy pc_settings.json without schema_version and enable_tcp=false must migrate to EnableTCP=true
+	legacyDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(legacyDir, "server"), 0755)
+	_ = os.WriteFile(filepath.Join(legacyDir, "server", "pc_settings.json"), []byte(`{"external_port":19132,"enable_tcp":false}`), 0644)
+	mgrLegacy, err := newManager(legacyDir)
+	if err != nil {
+		t.Fatalf("newManager legacy failed: %v", err)
+	}
+	defer mgrLegacy.StopAll()
+	if !mgrLegacy.settings.EnableTCP || mgrLegacy.settings.SchemaVersion != 3 {
+		t.Fatalf("expected legacy settings to migrate enable_tcp=true schema=3, got %+v", mgrLegacy.settings)
 	}
 
 	// 2. Verify POST /api/settings persists chosen version & port

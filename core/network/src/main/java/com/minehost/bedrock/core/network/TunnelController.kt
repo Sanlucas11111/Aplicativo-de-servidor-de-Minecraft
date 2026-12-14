@@ -29,7 +29,7 @@ class TunnelController(
 
     private val ansiRegex = Regex("\u001B\\[[0-9;]*[a-zA-Z]")
     private val claimRegex = Regex("""https://playit\.gg/claim/[a-zA-Z0-9_-]+""")
-    private val playitAddrRegex = Regex("""([a-zA-Z0-9_.-]+\.(?:ply\.gg|joinmc\.link|playit\.gg):[0-9]+)\s*=>""")
+    private val playitAddrRegex = Regex("""([a-zA-Z0-9_.-]+(?:\.(?:ply\.gg|joinmc\.link|playit\.gg)|(?:\.[0-9]+){3}):[0-9]{2,5})\s*(?:=>|->)""")
 
     fun start(cfg: TunnelConfig, localBedrockPort: Int) {
         stop()

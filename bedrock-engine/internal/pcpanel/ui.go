@@ -80,14 +80,46 @@ const panelHTML = `<!DOCTYPE html>
         <button class="sky" onclick="post('/api/main/start')">Ligar Servidor Principal Agora</button>
         <button class="sec" onclick="post('/api/main/stop')">Pausar Principal (Manter Lobby)</button>
       </div>
-      <div id="pingBox" class="sub">Clique em Testar Ping para verificar resposta RakNet UDP na porta fixa.</div>
-      <button class="sec" onclick="testPing()">Testar Ping RakNet Real</button>
+      <div id="pingBox" class="sub">Clique abaixo para testar RakNet UDP e NetherNet TCP 1.26 na porta fixa.</div>
+      <div class="row">
+        <button class="sec" onclick="testPing()">Testar Conexão Real (NetherNet 1.26 + RakNet)</button>
+        <button class="sec" onclick="fixFirewall()">Liberar Portas no Firewall do Windows (1 Clique)</button>
+      </div>
+      <div id="fwBox" class="sub"></div>
+    </div>
+
+    <div class="card" style="border-color: rgba(16,185,129,0.45)">
+      <h2>Modo Conexão Rápida (Estilo BoraGG — Sem Abrir Porta)</h2>
+      <div class="sub">Crie um endereço público instantâneo via Playit.gg para amigos de qualquer Wi-Fi/4G entrarem sem mexer no roteador (contorna CGNAT, Firewall Público e Isolamento de Wi-Fi).</div>
+      <div class="row">
+        <button onclick="startTunnel()">1-Clique Ativar Link Público</button>
+        <button class="sec" onclick="post('/api/tunnel/stop')">Desligar Túnel</button>
+      </div>
+      <label>Secret Key Playit (opcional — deixe em branco na 1ª vez)
+        <input id="tSecret" placeholder="Opcional (gerado automaticamente ao vincular)">
+      </label>
+      <div id="tunnelStatus" class="sub">Estado: OFFLINE</div>
+      <div id="tunnelClaimWrap" class="hide">
+        <a id="tunnelClaimLink" href="#" target="_blank" style="text-decoration:none"><button type="button" class="sky">Vincular Conta Playit.gg (Autorizar Aparelho)</button></a>
+      </div>
+      <div id="tunnelAddrWrap" class="hide" style="background:#0d141a;border:1px solid var(--emerald);padding:10px;border-radius:10px">
+        <div class="sub" style="color:var(--emerald);font-weight:700">Endereço Público Estilo BoraGG:</div>
+        <div id="tunnelPubAddr" style="font-family:Consolas,monospace;font-size:17px;font-weight:700;color:var(--sky);margin:4px 0"></div>
+        <div class="row">
+          <button type="button" class="sec" onclick="copyInvite(true)">Copiar Convite p/ WhatsApp</button>
+          <a id="mcDeepPublic" href="#" style="text-decoration:none"><button type="button">Abrir Direto no Minecraft</button></a>
+        </div>
+      </div>
     </div>
 
     <div class="card">
-      <h2>Endereços &amp; Porta Fixa Travada</h2>
+      <h2>Endereços Locais (Wi-Fi / LAN 7551) &amp; Porta Fixa</h2>
       <div id="connInfo" class="sub">Carregando...</div>
-      <label>Para entrar no Minecraft Bedrock do mesmo Windows 10/11 (Loopback UWP), execute 1 vez no PowerShell Admin:
+      <div class="row">
+        <button type="button" class="sec" onclick="copyInvite(false)">Copiar Convite Wi-Fi p/ WhatsApp</button>
+        <a id="mcDeepLan" href="#" style="text-decoration:none"><button type="button" class="sky">Abrir Direto no Minecraft (LAN)</button></a>
+      </div>
+      <label>Se jogar no Minecraft do mesmo PC (Loopback), o botão Firewall acima já libera automaticamente ou use:
         <input id="uwpCmd" readonly value='CheckNetIsolation LoopbackExempt -a -n="Microsoft.MinecraftUWP_8wekyb3d8bbwe"'>
       </label>
       <button class="sec" onclick="copyText('uwpCmd')">Copiar Comando Loopback</button>
@@ -183,6 +215,7 @@ const panelHTML = `<!DOCTYPE html>
       <button class="sec" onclick="setLogTab('main')">Principal</button>
       <button class="sec" onclick="setLogTab('lobby')">Lobby</button>
       <button class="sec" onclick="setLogTab('proxy')">Proxy</button>
+      <button class="sec" onclick="setLogTab('tunnel')">Túnel (BoraGG/Playit)</button>
       <button class="sec" onclick="copyLogs()">Copiar Logs</button>
     </div>
     <div id="logBox" class="mono"></div>
@@ -201,16 +234,17 @@ const panelHTML = `<!DOCTYPE html>
 
   <!-- TAB TUTORIAL -->
   <section id="tab-tutorial" class="card hide">
-    <h2>Tutorial Completo: Como criar no PC e passar para o LG K40S</h2>
-    <p><b>1. Como criar e testar o mundo aqui no PC:</b></p>
-    <p>&bull; Abra a aba <b>Mundos (.mcworld)</b>, digite o nome e clique em <b>Criar Mundo e Ativar Agora</b>. O sistema já cria o arquivo <code>level.dat</code> e os chunks iniciais.</p>
-    <p>&bull; Na aba <b>Visão Geral</b>, clique em <b>Ligar Hospedagem</b>. Você pode entrar pelo Minecraft do PC (<code>127.0.0.1:19132</code>) ou pelo Minecraft do celular no mesmo Wi-Fi usando o IP LAN mostrado na tela.</p>
-    <p><b>2. Como enviar o mundo do PC para o aplicativo do celular:</b></p>
-    <p>&bull; Na aba <b>Mundos</b>, clique em <b>Baixar .mcworld</b> no mundo desejado.</p>
-    <p>&bull; Copie o arquivo <code>.mcworld</code> para o celular (cabo USB, WhatsApp ou Drive), abra o app <b>MineHost Bedrock</b> &rarr; <b>Painel &rarr; Configuração de Mundos &rarr; Importar Mundo (.mcworld)</b> e clique em <b>Usar</b>.</p>
-    <p><b>3. Como deixar a Porta Fixa sem mudar ao desligar o servidor:</b></p>
-    <p>&bull; O app trava a porta externa em <code>19132</code> e coloca Lobby (<code>29133</code>) e Principal (<code>29134</code>) em portas separadas. Assim, mesmo que você desligue ou reinicie o servidor por acidente, a porta <code>19132</code> não muda nunca.</p>
-    <p>&bull; Se o IP Wi-Fi do celular mudar quando o roteador reiniciar, no Android vá em <b>Configurações &rarr; Wi-Fi &rarr; Rede &rarr; Avançado &rarr; IP Estático</b> para fixar o IP local do LG K40S também.</p>
+    <h2>Tutorial Completo: Conexão 1.26.70, Modo BoraGG e Envio para o LG K40S</h2>
+    <p><b>1. Como conectar seus amigos sem dor de cabeça (Modo Conexão Rápida estilo BoraGG):</b></p>
+    <p>&bull; Clique em <b>Ligar Hospedagem (Proxy + Lobby)</b> e depois em <b>1-Clique Ativar Link Público</b>.</p>
+    <p>&bull; Na 1ª vez, clique no link do Playit que aparecer para autorizar o PC e adicione um túnel <b>Minecraft Bedrock / UDP+TCP</b> apontando para a porta local <code>19132</code>.</p>
+    <p>&bull; Copie o convite gerado (<code>...ply.gg:porta</code>) e mande no WhatsApp — funciona em qualquer internet, mesmo com CGNAT, Firewall Público ou Wi-Fi isolado!</p>
+    <p><b>2. Como conectar no mesmo Wi-Fi sem digitar nada (Descoberta LAN UDP 7551):</b></p>
+    <p>&bull; Na aba <b>Visão Geral</b>, clique 1 vez em <b>Liberar Portas no Firewall do Windows (1 Clique)</b> (aceite a janela do Windows).</p>
+    <p>&bull; Com a hospedagem ligada, o servidor aparece automaticamente na aba <b>Mundos / Amigos (LAN)</b> do Minecraft do celular na mesma rede Wi-Fi, ou adicionando o IP LAN mostrado + porta <code>19132</code>.</p>
+    <p><b>3. Como criar no PC e passar o mundo pronto para o celular (LG K40S):</b></p>
+    <p>&bull; Crie ou importe o mundo na aba <b>Mundos (.mcworld)</b>, teste no PC e clique em <b>Baixar .mcworld</b>.</p>
+    <p>&bull; Copie o arquivo <code>.mcworld</code> para o celular e importe dentro do app <b>MineHost Bedrock &rarr; Mundos &rarr; Importar</b>.</p>
   </section>
 </div>
 
@@ -329,9 +363,43 @@ function quickCmd(c) { post('/api/console', { command: c }); }
 async function testPing() {
   const res = await fetch('/api/ping');
   const d = await res.json();
-  document.getElementById('pingBox').textContent = d.ok
-    ? 'RESPOSTA RAKNET OK (' + d.latency_ms + ' ms): ' + d.motd
-    : 'Sem resposta: ' + (d.error || 'Ligue a hospedagem primeiro');
+  const box = document.getElementById('pingBox');
+  if (d.ok) {
+    box.style.color = 'var(--emerald)';
+    box.textContent = 'CONEXÃO OK! RakNet UDP (' + d.latency_ms + ' ms)' + (d.nethernet_needed ? ' + NetherNet 1.26 HTTP (' + d.nethernet_ms + ' ms)' : '') + ' respondendo na porta fixa.';
+  } else {
+    box.style.color = 'var(--red)';
+    box.textContent = 'Falha parcial/offline: ' + (d.error || 'Ligue a hospedagem primeiro') + ' [RakNet=' + (d.raknet_ok ? 'OK' : 'FAIL') + ', NetherNet1.26=' + (d.nethernet_ok ? 'OK' : 'FAIL') + ']';
+  }
+}
+
+async function fixFirewall() {
+  const fw = document.getElementById('fwBox');
+  fw.textContent = 'Abrindo confirmação do Windows (UAC) para liberar portas...';
+  const res = await fetch('/api/windows/fix-firewall', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  const d = await res.json().catch(() => ({}));
+  fw.style.color = d.ok ? 'var(--emerald)' : 'var(--red)';
+  fw.textContent = d.ok ? d.message : (d.error || 'Falha ao configurar firewall');
+}
+
+async function startTunnel() {
+  await post('/api/tunnel/start', { secret_key: document.getElementById('tSecret').value.trim() });
+}
+
+function copyInvite(usePublic) {
+  if (!lastState) return;
+  const name = (lastState.settings && lastState.settings.server_name) || 'MineHost Bedrock';
+  const port = (lastState.settings && lastState.settings.external_port) || 19132;
+  let host = (lastState.lan_ips && lastState.lan_ips[0]) || '127.0.0.1';
+  let p = port;
+  if (usePublic && lastState.tunnel && lastState.tunnel.public_address) {
+    const parts = lastState.tunnel.public_address.split(':');
+    host = parts[0] || host;
+    p = parts[1] || port;
+  }
+  const msg = 'Entre no meu servidor Minecraft Bedrock (' + name + ')!\nEndereço: ' + host + '\nPorta: ' + p;
+  navigator.clipboard.writeText(msg);
+  alert('Convite copiado!\n\n' + msg);
 }
 
 function copyText(id) { navigator.clipboard.writeText(document.getElementById(id).value); }
@@ -378,11 +446,32 @@ async function refresh() {
   if (d.last_error) { errB.textContent = d.last_error; errB.classList.remove('hide'); } else { errB.classList.add('hide'); }
 
   const port = d.settings.external_port;
+  const lan0 = (d.lan_ips && d.lan_ips[0]) || '127.0.0.1';
   const ips = (d.lan_ips && d.lan_ips.length) ? d.lan_ips.map(ip => '<code>' + esc(ip) + ':' + port + '</code>').join(' &bull; ') : '<code>127.0.0.1:' + port + '</code>';
   document.getElementById('connInfo').innerHTML =
-    '<b>Minecraft no mesmo PC:</b> <code>127.0.0.1:' + port + '</code><br>' +
+    '<b>Descoberta Automática (aba Amigos/LAN):</b> Ativa na porta <code>UDP 7551</code><br>' +
     '<b>Celular/Amigos no mesmo Wi-Fi:</b> ' + ips + '<br>' +
+    '<b>Minecraft no mesmo PC:</b> <code>127.0.0.1:' + port + '</code><br>' +
     '<b>Versão ativa:</b> <code>' + esc(d.settings.minecraft_version) + '</code> &bull; <b>Porta Fixa:</b> ' + port + ' (Roteamento atual: <b>' + esc(d.proxy_target.toUpperCase()) + '</b>)';
+  document.getElementById('mcDeepLan').href = 'minecraft://?addExternalServer=' + encodeURIComponent(d.settings.server_name || 'MineHost') + '|' + lan0 + ':' + port;
+
+  const t = d.tunnel || { status: 'OFFLINE', detail: '' };
+  document.getElementById('tunnelStatus').textContent = 'Estado: ' + t.status + (t.detail ? ' — ' + t.detail : '');
+  const cw = document.getElementById('tunnelClaimWrap');
+  if (t.claim_url) {
+    document.getElementById('tunnelClaimLink').href = t.claim_url;
+    cw.classList.remove('hide');
+  } else {
+    cw.classList.add('hide');
+  }
+  const aw = document.getElementById('tunnelAddrWrap');
+  if (t.public_address) {
+    document.getElementById('tunnelPubAddr').textContent = t.public_address;
+    document.getElementById('mcDeepPublic').href = 'minecraft://?addExternalServer=' + encodeURIComponent(d.settings.server_name || 'MineHost') + '|' + t.public_address;
+    aw.classList.remove('hide');
+  } else {
+    aw.classList.add('hide');
+  }
 
   if (!formDirty) {
     const sel = document.getElementById('sVer');

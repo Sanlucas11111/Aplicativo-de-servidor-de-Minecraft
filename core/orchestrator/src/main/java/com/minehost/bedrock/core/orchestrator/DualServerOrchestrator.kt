@@ -218,11 +218,16 @@ class DualServerOrchestrator(
 
         val cfgFile = File(layout.serverDir, "server_runtime.json")
         val identityKey = File(layout.keysDir, "server_identity_key.pem").absolutePath
-        val netherAddr = if (profile.transportMode != TransportMode.RAKNET) "127.0.0.1:${profile.mainPort}" else ""
+        val netherEnabled = profile.transportMode != TransportMode.RAKNET
+        val netherAddr = if (netherEnabled) "127.0.0.1:${profile.mainPort}" else ""
+        val netherUdp = if (netherEnabled) profile.mainPort + 100 else 0
+        val discAddr = "127.0.0.1:${profile.mainPort + 200}"
         val wire = ServerWireConfig(
             server_name = profile.motd.ifBlank { profile.name },
             listen_addr = "127.0.0.1:${profile.mainPort}",
             nethernet_addr = netherAddr,
+            nethernet_udp_port = netherUdp,
+            discovery_addr = discAddr,
             identity_key_path = identityKey,
             control_addr = MAIN_CTRL_ADDR,
             ipc_token = ipcToken,
@@ -445,11 +450,16 @@ class DualServerOrchestrator(
         _snapshot.update { it.copy(lobbyState = ProcessState.STARTING) }
         val cfgFile = File(layout.serverDir, "lobby_runtime.json")
         val fbHost = NetworkUtils.detectLocalAddresses().preferredIp
-        val netherAddr = if (profile.transportMode != TransportMode.RAKNET) "127.0.0.1:${profile.lobbyPort}" else ""
+        val netherEnabled = profile.transportMode != TransportMode.RAKNET
+        val netherAddr = if (netherEnabled) "127.0.0.1:${profile.lobbyPort}" else ""
+        val netherUdp = if (netherEnabled) profile.lobbyPort + 100 else 0
+        val discAddr = "127.0.0.1:${profile.lobbyPort + 200}"
         val wire = LobbyWireConfig(
             server_name = lobby.serverName,
             listen_addr = "127.0.0.1:${profile.lobbyPort}",
             nethernet_addr = netherAddr,
+            nethernet_udp_port = netherUdp,
+            discovery_addr = discAddr,
             identity_key_path = File(layout.keysDir, "server_identity_key.pem").absolutePath,
             control_addr = LOBBY_CTRL_ADDR,
             ipc_token = ipcToken,
@@ -493,17 +503,24 @@ class DualServerOrchestrator(
         layout.ensureDirectories()
         _snapshot.update { it.copy(proxyState = ProcessState.STARTING) }
         val cfgFile = File(layout.serverDir, "proxy_runtime.json")
+        val netherEnabled = profile.transportMode != TransportMode.RAKNET
         val wire = ProxyWireConfig(
             listen_host = "0.0.0.0",
             external_port = profile.externalPort,
             lobby_addr = "127.0.0.1:${profile.lobbyPort}",
             main_addr = "127.0.0.1:${profile.mainPort}",
+            lobby_webrtc_addr = if (netherEnabled) "127.0.0.1:${profile.lobbyPort + 100}" else "",
+            main_webrtc_addr = if (netherEnabled) "127.0.0.1:${profile.mainPort + 100}" else "",
+            enable_lan_discovery = true,
+            discovery_port = 7551,
+            lobby_discovery_addr = "127.0.0.1:${profile.lobbyPort + 200}",
+            main_discovery_addr = "127.0.0.1:${profile.mainPort + 200}",
             control_addr = PROXY_CTRL_ADDR,
             orchestrator_wake_url = "http://127.0.0.1:$ORCH_HTTP_PORT/api/v1/wake",
             ipc_token = ipcToken,
             initial_target = initialTarget,
             wake_on_ping = policy.wakeOnPing,
-            enable_tcp = profile.transportMode != TransportMode.RAKNET,
+            enable_tcp = netherEnabled,
             advertised_protocol = profile.minecraftVersion.protocolId,
             advertised_version = profile.minecraftVersion.advertisedVersion,
             max_ram_mb = 28

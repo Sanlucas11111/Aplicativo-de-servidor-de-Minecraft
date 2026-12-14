@@ -58,6 +58,8 @@ type Config struct {
 	ServerName         string    `json:"server_name"`
 	ListenAddr         string    `json:"listen_addr"`
 	NetherNetAddr      string    `json:"nethernet_addr,omitempty"`
+	NetherNetUDPPort   int       `json:"nethernet_udp_port,omitempty"`
+	DiscoveryAddr      string    `json:"discovery_addr,omitempty"`
 	IdentityKeyPath    string    `json:"identity_key_path,omitempty"`
 	ControlAddr        string    `json:"control_addr"`
 	IPCToken           string    `json:"ipc_token"`
@@ -269,18 +271,32 @@ func Run(ctx context.Context, cfgPath string) error {
 		return fmt.Errorf("falha ao abrir porta UDP %s: %w", cfg.ListenAddr, err)
 	}
 	listeners = append(listeners, rak)
-	if strings.TrimSpace(cfg.NetherNetAddr) != "" {
+	if strings.TrimSpace(cfg.NetherNetAddr) != "" || strings.TrimSpace(cfg.DiscoveryAddr) != "" {
 		key, kerr := identity.LoadOrCreateP384(cfg.IdentityKeyPath)
 		if kerr != nil {
 			closeAll()
 			return fmt.Errorf("chave de identidade NetherNet: %w", kerr)
 		}
-		nn, nerr := bedrocknet.ListenNetherNet(lc, cfg.NetherNetAddr, key, logger)
-		if nerr != nil {
-			closeAll()
-			return nerr
+		if strings.TrimSpace(cfg.NetherNetAddr) != "" {
+			udpPort := uint16(0)
+			if cfg.NetherNetUDPPort > 0 && cfg.NetherNetUDPPort <= 65535 {
+				udpPort = uint16(cfg.NetherNetUDPPort)
+			}
+			nn, nerr := bedrocknet.ListenNetherNet(lc, cfg.NetherNetAddr, udpPort, key, logger)
+			if nerr != nil {
+				closeAll()
+				return nerr
+			}
+			listeners = append(listeners, nn)
 		}
-		listeners = append(listeners, nn)
+		if strings.TrimSpace(cfg.DiscoveryAddr) != "" {
+			disc, derr := bedrocknet.ListenNetherNetDiscovery(lc, cfg.DiscoveryAddr, key, logger)
+			if derr != nil {
+				logger.Warn("descoberta LAN NetherNet desativada neste inicio", "err", derr)
+			} else {
+				listeners = append(listeners, disc)
+			}
+		}
 	}
 
 	conf := server.Config{

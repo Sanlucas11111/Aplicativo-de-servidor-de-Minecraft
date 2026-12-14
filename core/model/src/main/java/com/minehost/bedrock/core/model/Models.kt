@@ -86,6 +86,7 @@ data class GamerulesConfig(
 @Serializable
 data class ServerProfile(
     val id: String = "default-bedrock",
+    val schemaVersion: Int = 2,
     val name: String = "Mundo dos Amigos",
     val motd: String = "MineHost Bedrock - Amigos",
     val externalPort: Int = 19132,
@@ -93,7 +94,7 @@ data class ServerProfile(
     val lobbyPort: Int = 29133,
     val mainPort: Int = 29134,
     val minecraftVersion: BedrockVersionOption = BedrockVersionOption.V1_26_70,
-    val transportMode: TransportMode = TransportMode.RAKNET,
+    val transportMode: TransportMode = TransportMode.DUAL,
     val ramLimitMb: Int = 384,
     val maxPlayers: Int = 6,
     val chunkRadius: Int = 6,
@@ -280,5 +281,7 @@ data class ConnectionProbeResult(
     val target: String,
     val latencyMs: Long,
     val motd: String? = null,
-    val error: String? = null
+    val error: String? = null,
+    val raknetOk: Boolean = reachable,
+    val nethernetOk: Boolean = false
 )

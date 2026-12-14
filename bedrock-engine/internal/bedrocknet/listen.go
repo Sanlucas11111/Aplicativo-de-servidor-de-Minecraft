@@ -15,6 +15,7 @@ import (
 
 	"github.com/df-mc/dragonfly/server/session"
 	"github.com/df-mc/go-nethernet"
+	"github.com/df-mc/go-nethernet/discovery"
 	"github.com/df-mc/go-nethernet/endpoint"
 	"github.com/pion/webrtc/v4"
 	"github.com/sandertv/gophertunnel/minecraft"
@@ -105,12 +106,25 @@ func ListenRakNet(lc minecraft.ListenConfig, addr string) (*Listener, error) {
 	}
 }
 
-// ListenNetherNet binds a NetherNet (WebRTC) listener whose HTTP signaling endpoint is served on addr (TCP).
+// ListenNetherNet binds a NetherNet (WebRTC) listener whose HTTP signaling endpoint is served on addr (TCP),
+// and whose WebRTC ICE/DTLS/SCTP media traffic is multiplexed onto iceUDPPort when > 0.
 // It uses an Android-compatible WebRTC network so ICE host candidates exist on Android 11+.
-func ListenNetherNet(lc minecraft.ListenConfig, addr string, key *ecdsa.PrivateKey, log *slog.Logger) (*Listener, error) {
-	se, muxClose, err := netdns.NewNetherNetSettingEngine(0)
-	if err != nil {
-		return nil, err
+func ListenNetherNet(lc minecraft.ListenConfig, addr string, iceUDPPort uint16, key *ecdsa.PrivateKey, log *slog.Logger) (*Listener, error) {
+	var (
+		se       webrtc.SettingEngine
+		muxClose func() error
+		err      error
+	)
+	muxDeadline := time.Now().Add(2500 * time.Millisecond)
+	for {
+		se, muxClose, err = netdns.NewNetherNetSettingEngine(iceUDPPort)
+		if err == nil {
+			break
+		}
+		if !isAddrInUse(err) || time.Now().After(muxDeadline) {
+			return nil, err
+		}
+		time.Sleep(150 * time.Millisecond)
 	}
 	nlc := nethernet.ListenConfig{
 		API:            webrtc.NewAPI(webrtc.WithSettingEngine(se)),
@@ -155,6 +169,52 @@ func ListenNetherNet(lc minecraft.ListenConfig, addr string, key *ecdsa.PrivateK
 	}()
 	return &Listener{L: l, closeFn: func() error {
 		err := httpSrv.Close()
+		_ = muxClose()
+		return err
+	}}, nil
+}
+
+// ListenNetherNetDiscovery binds a NetherNet LAN discovery UDP listener (typically 127.0.0.1:29333/29334
+// behind the proxy's UDP 7551 forwarder, or directly on 0.0.0.0:7551) so Bedrock 1.26+ clients on the
+// same Wi-Fi/LAN see the server automatically in the Friends/Worlds LAN tab without typing an IP.
+func ListenNetherNetDiscovery(lc minecraft.ListenConfig, discoveryAddr string, key *ecdsa.PrivateKey, log *slog.Logger) (*Listener, error) {
+	se, muxClose, err := netdns.NewNetherNetSettingEngine(0)
+	if err != nil {
+		return nil, err
+	}
+	dCfg := discovery.ListenConfig{Log: log}
+	if strings.HasPrefix(strings.TrimSpace(discoveryAddr), "127.") {
+		dCfg.BroadcastAddress = &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: discovery.DefaultPort}
+	}
+	var d *discovery.Listener
+	deadline := time.Now().Add(2500 * time.Millisecond)
+	for {
+		d, err = dCfg.Listen(discoveryAddr)
+		if err == nil {
+			break
+		}
+		if !isAddrInUse(err) || time.Now().After(deadline) {
+			_ = muxClose()
+			return nil, fmt.Errorf("abrir descoberta LAN NetherNet %s: %w", discoveryAddr, err)
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	nlc := nethernet.ListenConfig{
+		API:            webrtc.NewAPI(webrtc.WithSettingEngine(se)),
+		Log:            log,
+		AllowAnonymous: lc.AuthenticationDisabled,
+		IssueServerIdentity: func(ctx context.Context) (*nethernet.Identity, error) {
+			return nethernet.ServerIdentity(key, "self")
+		},
+	}
+	l, err := lc.ListenNetwork(minecraft.NetherNet{Signaling: d, ListenConfig: nlc}, d.NetworkID())
+	if err != nil {
+		_ = d.Close()
+		_ = muxClose()
+		return nil, fmt.Errorf("criar listener NetherNet Discovery: %w", err)
+	}
+	return &Listener{L: l, closeFn: func() error {
+		err := d.Close()
 		_ = muxClose()
 		return err
 	}}, nil

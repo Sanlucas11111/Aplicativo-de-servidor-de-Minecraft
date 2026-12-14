@@ -20,7 +20,10 @@ import (
 	"github.com/df-mc/dragonfly/server/world/chunk"
 	"github.com/df-mc/dragonfly/server/world/mcdb"
 	"github.com/df-mc/dragonfly/server/world/mcdb/leveldat"
+	"github.com/df-mc/go-nethernet"
+	"github.com/df-mc/go-nethernet/endpoint"
 	"github.com/google/uuid"
+	"github.com/pion/webrtc/v4"
 	"github.com/sandertv/gophertunnel/minecraft"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
 
@@ -444,6 +447,269 @@ func TestEndToEndProxyLobbyWakeAndTransferToMainServer(t *testing.T) {
 	}
 	if playerCount != 1 {
 		t.Fatalf("expected 1 player on main server, got %d", playerCount)
+	}
+}
+
+func TestEndToEndNetherNetProxyLobbyWakeAndTransferToMainServer(t *testing.T) {
+	tmp := t.TempDir()
+	token := "test-nn-ipc-token-456"
+
+	proxyExtPort := freeUDPPort(t)
+	lobbyPort := freeUDPPort(t)
+	mainPort := freeUDPPort(t)
+	lobbyWebRTCPort := freeUDPPort(t)
+	mainWebRTCPort := freeUDPPort(t)
+	proxyCtrlPort := freeTCPPort(t)
+	lobbyCtrlPort := freeTCPPort(t)
+	mainCtrlPort := freeTCPPort(t)
+	orchPort := freeTCPPort(t)
+
+	proxyCtrlAddr := fmt.Sprintf("127.0.0.1:%d", proxyCtrlPort)
+	lobbyCtrlAddr := fmt.Sprintf("127.0.0.1:%d", lobbyCtrlPort)
+	mainCtrlAddr := fmt.Sprintf("127.0.0.1:%d", mainCtrlPort)
+	proxyAddr := fmt.Sprintf("127.0.0.1:%d", proxyExtPort)
+	proxyURL := fmt.Sprintf("http://127.0.0.1:%d", proxyExtPort)
+	lobbyAddr := fmt.Sprintf("127.0.0.1:%d", lobbyPort)
+	mainAddr := fmt.Sprintf("127.0.0.1:%d", mainPort)
+	lobbyWebRTCAddr := fmt.Sprintf("127.0.0.1:%d", lobbyWebRTCPort)
+	mainWebRTCAddr := fmt.Sprintf("127.0.0.1:%d", mainWebRTCPort)
+	idKeyPath := filepath.Join(tmp, "server_identity_key.pem")
+
+	var wakeTriggered atomic.Bool
+	wakeCh := make(chan struct{}, 1)
+
+	orchMux := http.NewServeMux()
+	orchMux.HandleFunc("/api/v1/wake", func(w http.ResponseWriter, r *http.Request) {
+		if !ipc.Authorize(r, token) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if wakeTriggered.CompareAndSwap(false, true) {
+			close(wakeCh)
+		}
+		ipc.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+	orchLn, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", orchPort))
+	if err != nil {
+		t.Fatalf("listen mock orchestrator: %v", err)
+	}
+	orchSrv := &http.Server{Handler: orchMux}
+	go func() { _ = orchSrv.Serve(orchLn) }()
+	defer orchSrv.Close()
+
+	lobbyCfgPath := filepath.Join(tmp, "lobby_nn.json")
+	writeJSON(t, lobbyCfgPath, lobby.Config{
+		ServerName:           "Lobby NetherNet Teste",
+		ListenAddr:           lobbyAddr,
+		NetherNetAddr:        lobbyAddr,
+		NetherNetUDPPort:     lobbyWebRTCPort,
+		IdentityKeyPath:      idKeyPath,
+		ControlAddr:          lobbyCtrlAddr,
+		IPCToken:             token,
+		XboxAuth:             false,
+		MaxPlayers:           8,
+		FallbackTransferHost: "127.0.0.1",
+		FallbackTransferPort: proxyExtPort,
+		WelcomeTitle:         "Bem-vindo ao servidor!",
+		WelcomeSubtitle:      "Iniciando mundo principal...",
+		InitialBossBarText:   "Carregando...",
+		ShowBossBar:          true,
+		WaitingMessages:      []string{"Preparando o mundo..."},
+	})
+
+	proxyCfgPath := filepath.Join(tmp, "proxy_nn.json")
+	writeJSON(t, proxyCfgPath, proxy.Config{
+		ListenHost:          "127.0.0.1",
+		ExternalPort:        proxyExtPort,
+		LobbyAddr:           lobbyAddr,
+		MainAddr:            mainAddr,
+		LobbyWebRTCAddr:     lobbyWebRTCAddr,
+		MainWebRTCAddr:      mainWebRTCAddr,
+		ControlAddr:         proxyCtrlAddr,
+		OrchestratorWakeURL: fmt.Sprintf("http://127.0.0.1:%d/api/v1/wake", orchPort),
+		IPCToken:            token,
+		InitialTarget:       "lobby",
+		EnableTCP:           true,
+	})
+
+	mainCfgPath := filepath.Join(tmp, "server_nn.json")
+	writeJSON(t, mainCfgPath, mcserver.Config{
+		ServerName:       "Principal NetherNet Teste",
+		ListenAddr:       mainAddr,
+		NetherNetAddr:    mainAddr,
+		NetherNetUDPPort: mainWebRTCPort,
+		IdentityKeyPath:  idKeyPath,
+		ControlAddr:      mainCtrlAddr,
+		IPCToken:         token,
+		WorldDir:         filepath.Join(tmp, "world"),
+		PlayersDir:       filepath.Join(tmp, "players"),
+		ConfigDir:        filepath.Join(tmp, "config"),
+		PluginsDir:       filepath.Join(tmp, "plugins"),
+		AddonsDir:        filepath.Join(tmp, "addons"),
+		MaxPlayers:       6,
+		ChunkRadius:      4,
+		XboxAuth:         false,
+		WorldType:        "flat",
+		Seed:             "12345",
+		Gamerules: mcserver.Gamerules{
+			PvP: true, KeepInventory: true, DoDaylightCycle: true, DoWeatherCycle: true, NaturalRegeneration: true, ShowCoordinates: true,
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := lobby.Run(ctx, lobbyCfgPath); err != nil {
+			t.Logf("lobby stopped: %v", err)
+		}
+	}()
+	waitForHTTP(t, "http://"+lobbyCtrlAddr+"/players", token)
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := proxy.Run(ctx, proxyCfgPath); err != nil {
+			t.Logf("proxy stopped: %v", err)
+		}
+	}()
+	waitForHTTP(t, "http://"+proxyCtrlAddr+"/status", token)
+
+	// 1. Verify GET /v1/join works over TCP single-port proxy
+	joinResp, err := http.Get(proxyURL + "/v1/join")
+	if err != nil {
+		t.Fatalf("GET /v1/join failed: %v", err)
+	}
+	var nnStatus endpoint.Status
+	if err := json.NewDecoder(joinResp.Body).Decode(&nnStatus); err != nil {
+		_ = joinResp.Body.Close()
+		t.Fatalf("decode /v1/join status: %v", err)
+	}
+	_ = joinResp.Body.Close()
+	if !strings.Contains(nnStatus.ServerName, "Lobby NetherNet") {
+		t.Fatalf("unexpected /v1/join status: %+v", nnStatus)
+	}
+
+	// 2. Dial Lobby using NetherNet through Proxy's single TCP+UDP port
+	se := webrtc.SettingEngine{}
+	se.SetIncludeLoopbackCandidate(true)
+	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	nnNet := minecraft.NetherNet{
+		Signaling: endpoint.NewClient(),
+		Dialer: nethernet.Dialer{
+			API: webrtc.NewAPI(webrtc.WithSettingEngine(se)),
+		},
+	}
+	dialer := minecraft.Dialer{
+		DownloadResourcePack: func(_ uuid.UUID, _ string, _, _ int) bool { return false },
+	}
+	conn, err := dialer.DialContextNetwork(ctx, nnNet, proxyURL)
+	if err != nil {
+		t.Fatalf("nethernet dial proxy->lobby failed: %v", err)
+	}
+	defer conn.Close()
+	if err := conn.DoSpawn(); err != nil {
+		t.Fatalf("nethernet spawn in lobby failed: %v", err)
+	}
+
+	// 3. Verify Auto-Wake fired on NetherNet join
+	select {
+	case <-wakeCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for NetherNet proxy wake signal")
+	}
+
+	// 4. Start Main Server and route Proxy -> Main
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := mcserver.Run(ctx, mainCfgPath); err != nil {
+			t.Logf("main server stopped: %v", err)
+		}
+	}()
+	waitForHTTP(t, "http://"+mainCtrlAddr+"/status", token)
+
+	resp, err := ipc.PostJSON(nil, "http://"+proxyCtrlAddr+"/route", token, map[string]any{"target": "main"})
+	if err != nil {
+		t.Fatalf("switch route failed: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	resp, err = ipc.PostJSON(nil, "http://"+lobbyCtrlAddr+"/transfer-all", token, map[string]any{
+		"fallback_host": "127.0.0.1",
+		"fallback_port": proxyExtPort,
+		"message":       "Transferindo via NetherNet...",
+	})
+	if err != nil {
+		t.Fatalf("transfer-all failed: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	var transferPkt *packet.Transfer
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		pk, err := conn.ReadPacket()
+		if err != nil {
+			break
+		}
+		if tr, ok := pk.(*packet.Transfer); ok {
+			transferPkt = tr
+			break
+		}
+	}
+	if transferPkt == nil {
+		t.Fatal("expected packet.Transfer from NetherNet lobby, got none")
+	}
+	_ = conn.Close()
+
+	transferAddr := net.JoinHostPort(transferPkt.Address, fmt.Sprintf("%d", transferPkt.Port))
+	if transferAddr != proxyAddr {
+		t.Fatalf("expected transfer back to proxy %s, got %s", proxyAddr, transferAddr)
+	}
+
+	// 5. Reconnect over NetherNet to same Proxy single port -> lands on Main Server!
+	connMain, err := dialer.DialContextNetwork(ctx, minecraft.NetherNet{
+		Signaling: endpoint.NewClient(),
+		Dialer: nethernet.Dialer{
+			API: webrtc.NewAPI(webrtc.WithSettingEngine(se)),
+		},
+	}, "http://"+transferAddr)
+	if err != nil {
+		t.Fatalf("nethernet dial proxy->main failed: %v", err)
+	}
+	defer connMain.Close()
+	if err := connMain.DoSpawn(); err != nil {
+		t.Fatalf("nethernet spawn in main server failed: %v", err)
+	}
+
+	var playerCount int
+	checkDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(checkDeadline) {
+		req, _ := http.NewRequest(http.MethodGet, "http://"+mainCtrlAddr+"/status", nil)
+		req.Header.Set(ipc.TokenHeader, token)
+		stResp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			var st struct {
+				PlayerCount int `json:"player_count"`
+			}
+			_ = json.NewDecoder(stResp.Body).Decode(&st)
+			_ = stResp.Body.Close()
+			playerCount = st.PlayerCount
+			if playerCount == 1 {
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if playerCount != 1 {
+		t.Fatalf("expected 1 player on main server after NetherNet transfer, got %d", playerCount)
 	}
 }
 

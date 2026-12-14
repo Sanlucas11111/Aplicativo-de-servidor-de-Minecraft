@@ -76,8 +76,8 @@ func syntheticInterfaces() []*transport.Interface {
 	return out
 }
 
-// NewNetherNetSettingEngine builds a WebRTC SettingEngine that works on Android 11+.
-// If udpPort > 0 all player connections share that single UDP port.
+// NewNetherNetSettingEngine builds a WebRTC SettingEngine that works on Android 11+ and Windows.
+// If udpPort > 0 all player connections share that single UDP port across 127.0.0.1 and active LAN IPv4 interfaces.
 // The returned close function releases the UDP mux (may be nil-safe called).
 func NewNetherNetSettingEngine(udpPort uint16) (webrtc.SettingEngine, func() error, error) {
 	se := webrtc.SettingEngine{}
@@ -89,14 +89,69 @@ func NewNetherNetSettingEngine(udpPort uint16) (webrtc.SettingEngine, func() err
 		netImpl = &androidNet{Net: std, ifs: syntheticInterfaces()}
 	}
 	se.SetNet(netImpl)
+	se.SetIncludeLoopbackCandidate(true)
+	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
 
 	if udpPort > 0 {
-		mux, err := ice.NewMultiUDPMuxFromPort(int(udpPort), ice.UDPMuxFromPortWithNet(netImpl))
-		if err != nil {
-			return se, closeFn, fmt.Errorf("allocate UDP mux: %w", err)
+		candidateIPs := []net.IP{net.IPv4(127, 0, 0, 1)}
+		seen := map[string]bool{"127.0.0.1": true}
+		if ifs, ierr := netImpl.Interfaces(); ierr == nil {
+			for _, ifc := range ifs {
+				if ifc.Flags&net.FlagUp == 0 {
+					continue
+				}
+				addrs, _ := ifc.Addrs()
+				for _, a := range addrs {
+					ipn, ok := a.(*net.IPNet)
+					if !ok || ipn.IP == nil {
+						continue
+					}
+					v4 := ipn.IP.To4()
+					if v4 == nil || v4.IsUnspecified() || v4.IsLinkLocalUnicast() || v4.IsMulticast() {
+						continue
+					}
+					key := v4.String()
+					if seen[key] {
+						continue
+					}
+					seen[key] = true
+					candidateIPs = append(candidateIPs, net.IP(append([]byte(nil), v4...)))
+				}
+			}
 		}
-		se.SetICEUDPMux(mux)
-		closeFn = mux.Close
+
+		var muxes []ice.UDPMux
+		var loopErr error
+		for _, ip := range candidateIPs {
+			conn, listenErr := netImpl.ListenUDP("udp4", &net.UDPAddr{
+				IP:   ip,
+				Port: int(udpPort),
+			})
+			if listenErr != nil {
+				if ip.IsLoopback() {
+					loopErr = listenErr
+				}
+				continue
+			}
+			_ = conn.SetReadBuffer(2 * 1024 * 1024)
+			_ = conn.SetWriteBuffer(2 * 1024 * 1024)
+			muxes = append(muxes, ice.NewUDPMuxDefault(ice.UDPMuxParams{
+				UDPConn: conn,
+				Net:     netImpl,
+			}))
+		}
+		if len(muxes) == 0 || loopErr != nil {
+			for _, m := range muxes {
+				_ = m.Close()
+			}
+			if loopErr != nil {
+				return se, closeFn, fmt.Errorf("allocate UDP mux 127.0.0.1:%d: %w", udpPort, loopErr)
+			}
+			return se, closeFn, fmt.Errorf("allocate UDP mux on port %d: no sockets bound", udpPort)
+		}
+		multi := ice.NewMultiUDPMuxDefault(muxes...)
+		se.SetICEUDPMux(multi)
+		closeFn = multi.Close
 	}
 	return se, closeFn, nil
 }

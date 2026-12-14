@@ -46,6 +46,7 @@ import com.minehost.bedrock.core.model.TunnelConfig
 import com.minehost.bedrock.core.model.TunnelRuntimeState
 import com.minehost.bedrock.core.model.TunnelType
 import com.minehost.bedrock.core.network.LocalAddresses
+import com.minehost.bedrock.core.network.NetworkUtils
 import com.minehost.bedrock.core.network.UpnpResult
 import com.minehost.bedrock.ui.components.CompactButton
 import com.minehost.bedrock.ui.components.CompactOutlinedButton
@@ -56,6 +57,7 @@ import com.minehost.bedrock.ui.components.formatBedrockMotd
 import com.minehost.bedrock.ui.components.formatBytes
 import com.minehost.bedrock.ui.components.openUrl
 import com.minehost.bedrock.ui.components.shareText
+import com.minehost.bedrock.ui.components.stripMinecraftCodes
 import com.minehost.bedrock.ui.theme.AmberWarn
 import com.minehost.bedrock.ui.theme.CrimsonError
 import com.minehost.bedrock.ui.theme.EmeraldPrimary
@@ -100,12 +102,12 @@ fun NetworkScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         TutorialAccordionCard(
-            title = "Tutorial: Como usar Porta Fixa e conectar seus amigos",
+            title = "Tutorial: Descoberta LAN 1.26, Porta Fixa e Estilo BoraGG",
             steps = listOf(
-                "Porta Fixa Travada: o Proxy usa sempre a porta ${profile.externalPort} (padrão 19132) enquanto Lobby (${profile.lobbyPort}) e Principal (${profile.mainPort}) rodam em portas internas separadas. Se você desligar ou reiniciar o servidor sem querer, a porta ${profile.externalPort} não muda nunca.",
-                "Mesmo Wi-Fi / Roteador Hotspot: ligue a hospedagem na Tela Inicial e passe para seus amigos o IP mostrado abaixo + porta ${profile.externalPort}. No Minecraft deles: Jogar -> Servidores -> Adicionar Servidor.",
-                "Deixar o IP Wi-Fi do celular também fixo (opcional): no Android vá em Configurações -> Wi-Fi -> toque na engrenagem da sua rede -> Editar -> Opções Avançadas -> Definições de IP -> Estático.",
-                "Amigos de outra casa/internet: se seu Wi-Fi tiver IP público, toque no botão UPnP abaixo para liberar a porta no roteador. Se sua operadora usar CGNAT, ative um Túnel FRP abaixo."
+                "Visibilidade Automática na Rede Local (UDP 7551): na versão 1.26+, qualquer celular no mesmo Wi-Fi/Hotspot enxerga o servidor sozinho na aba Mundos / Amigos (LAN), sem precisar digitar IP!",
+                "Porta Fixa Travada: o Proxy Dual (NetherNet 1.26 + RakNet) fica sempre na porta ${profile.externalPort} (padrão 19132) enquanto Lobby (${profile.lobbyPort}) e Principal (${profile.mainPort}) rodam em portas internas separadas.",
+                "Convite 1-Toque (WhatsApp / Abrir no Minecraft): copie ou toque em Abrir no Minecraft para adicionar automaticamente sem erro de digitação.",
+                "Amigos de outra internet (Estilo BoraGG sem abrir porta): em aparelhos 64-bit use o Playit.gg abaixo com 1 toque; em aparelhos 32-bit como o LG K40S, use o Túnel FRP nativo incluso ou Hotspot Wi-Fi local."
             )
         )
 
@@ -158,7 +160,7 @@ fun NetworkScreen(
             }
         }
 
-        SectionCard(title = "Verificador Real de Conexão (Ping RakNet UDP)") {
+        SectionCard(title = "Verificador Real (NetherNet 1.26 + RakNet UDP)") {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CompactButton(onClick = { onTestConnection("127.0.0.1", profile.externalPort) }, modifier = Modifier.weight(1f)) {
                     Text("Testar Proxy Local", maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -170,7 +172,8 @@ fun NetworkScreen(
             probeResult?.let { res ->
                 Text(
                     text = if (res.reachable) {
-                        "CONEXÃO OK (${res.latencyMs} ms) -> ${res.target}\nServidor: ${formatBedrockMotd(res.motd)}"
+                        val protoTag = "RakNet=${if (res.raknetOk) "OK" else "FALHOU"} • NetherNet 1.26=${if (res.nethernetOk) "OK" else "FALHOU"}"
+                        "CONEXÃO OK (${res.latencyMs} ms) -> ${res.target}\n$protoTag\nServidor: ${formatBedrockMotd(res.motd)}"
                     } else {
                         "SEM RESPOSTA em ${res.target}: ${res.error}"
                     },
@@ -178,11 +181,17 @@ fun NetworkScreen(
                     style = MaterialTheme.typography.bodySmall
                 )
             }
+            CompactButton(
+                onClick = { openUrl(context, NetworkUtils.buildBedrockDeepLink(stripMinecraftCodes(profile.name), localAddresses.preferredIp, profile.externalPort)) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Adicionar Servidor Direto no Minecraft", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            }
         }
 
-        SectionCard(title = "Acesso Externo (Amigos de Outra Rede / CGNAT)") {
+        SectionCard(title = "Modo Conexão Rápida (Estilo BoraGG / Sem Abrir Porta)") {
             Text(
-                "Nota técnica: Operadoras móveis e fibra residenciais costumam usar CGNAT (abrir porta no roteador não basta). Cloudflare Tunnel gratuito não suporta UDP Bedrock sem cliente WARP nos amigos. Para jogar à distância sem configurar roteador, use FRP ou Playit.gg.",
+                "Para jogar com amigos de outra rede sem abrir porta no roteador (estilo BoraGG), ligue um túnel abaixo: Playit.gg (1 toque em aparelhos 64-bit) ou FRP nativo (incluso e compatível também com LG K40S 32-bit).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -238,7 +247,22 @@ fun NetworkScreen(
                 Button(onClick = { openUrl(context, url) }) { Text("Vincular Conta Playit.gg") }
             }
             tunnelState.publicAddress?.let { pub ->
-                Text("Endereço Público Real: $pub", color = SkyAccent, fontWeight = FontWeight.Bold)
+                Text("Endereço Público Estilo BoraGG: $pub", color = SkyAccent, fontWeight = FontWeight.Bold)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CompactOutlinedButton(
+                        onClick = { shareText(context, "Entre no meu servidor Minecraft Bedrock (${stripMinecraftCodes(profile.name)})!\nEndereço: $pub") },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Convite WhatsApp", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                    CompactButton(
+                        onClick = {
+                            val parts = pub.split(":")
+                            val h = parts.firstOrNull() ?: pub
+                            val p = parts.getOrNull(1)?.toIntOrNull() ?: profile.externalPort
+                            openUrl(context, NetworkUtils.buildBedrockDeepLink(stripMinecraftCodes(profile.name), h, p))
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Abrir no MC", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                }
             }
 
             OutlinedButton(onClick = onRunUpnp, modifier = Modifier.fillMaxWidth()) {
