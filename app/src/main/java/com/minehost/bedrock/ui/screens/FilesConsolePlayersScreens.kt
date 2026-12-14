@@ -20,6 +20,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -60,15 +62,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.minehost.bedrock.core.model.DeviceTelemetry
 import com.minehost.bedrock.core.model.HostingSnapshot
+import com.minehost.bedrock.core.model.ProcessState
 import com.minehost.bedrock.core.server.FileEntryInfo
 import com.minehost.bedrock.core.server.PlayerAdminLists
 import com.minehost.bedrock.ui.components.CompactButton
 import com.minehost.bedrock.ui.components.CompactOutlinedButton
 import com.minehost.bedrock.ui.components.SectionCard
+import com.minehost.bedrock.ui.components.StatusPill
 import com.minehost.bedrock.ui.components.copyToClipboard
 import com.minehost.bedrock.ui.components.formatBytes
 import com.minehost.bedrock.ui.theme.AmberWarn
@@ -264,24 +270,63 @@ private fun PromptInputDialog(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ConsoleScreen(
+    snapshot: HostingSnapshot,
+    telemetry: DeviceTelemetry,
     mainLogs: List<String>,
     lobbyLogs: List<String>,
     proxyLogs: List<String>,
     tunnelLogs: List<String>,
+    onStartMain: () -> Unit,
     onSendCommand: (String, String) -> Unit,
     onClearLogs: (String) -> Unit
 ) {
     val context = LocalContext.current
     var tabIdx by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Principal" to "main", "Lobby" to "lobby", "Proxy" to "proxy", "Túnel" to "tunnel")
+    val tabs = listOf(
+        "Tudo" to "all",
+        "Principal" to "main",
+        "Lobby" to "lobby",
+        "Proxy" to "proxy",
+        "Túnel" to "tunnel"
+    )
+    val allCombinedLogs = remember(proxyLogs, lobbyLogs, mainLogs, tunnelLogs, snapshot.hostingActive) {
+        val combined = buildList {
+            proxyLogs.takeLast(150).forEach { add("[Proxy] $it") }
+            lobbyLogs.takeLast(150).forEach { add("[Lobby] $it") }
+            mainLogs.takeLast(250).forEach { add("[Principal] $it") }
+            tunnelLogs.takeLast(80).forEach { add("[Túnel] $it") }
+        }
+        if (combined.isEmpty()) {
+            listOf(
+                "[MineHost] Console pronto. Estado: Proxy=${snapshot.proxyState}, Lobby=${snapshot.lobbyState}, Principal=${snapshot.mainState}.",
+                "[MineHost] Toque em 'Ligar Hospedagem' na aba Início ou digite 'start' ou 'status' abaixo."
+            )
+        } else {
+            combined
+        }
+    }
     val activeLogs = when (tabIdx) {
-        0 -> mainLogs
-        1 -> lobbyLogs
-        2 -> proxyLogs
+        0 -> allCombinedLogs
+        1 -> if (mainLogs.isEmpty()) {
+            listOf("[Principal] Servidor Principal em ${snapshot.mainState}. Toque em 'Ligar Principal' acima ou digite 'start' abaixo.")
+        } else {
+            mainLogs
+        }
+        2 -> lobbyLogs
+        3 -> proxyLogs
         else -> tunnelLogs
     }
     var cmdInput by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+    val totalEngineRam = (telemetry.proxyRssMb + telemetry.lobbyRssMb + telemetry.mainRssMb).toInt()
+    val submitCmd: () -> Unit = {
+        val trimmed = cmdInput.trim()
+        if (trimmed.isNotBlank()) {
+            val target = if (tabs[tabIdx].second == "tunnel") "main" else tabs[tabIdx].second
+            onSendCommand(target, trimmed)
+            cmdInput = ""
+        }
+    }
 
     val diagnosticTip = remember(activeLogs) {
         val joined = activeLogs.takeLast(80).joinToString("\n").lowercase()
@@ -289,13 +334,13 @@ fun ConsoleScreen(
             joined.contains("x509") || joined.contains("xbox live auth") ->
                 "Sugestão Aternos: Falha na autenticação Xbox Live (certificado/internet). Você pode desativar 'Exigir Conta Xbox Live' em Servidor -> Configurações para jogar na rede local/LAN."
             joined.contains("address already in use") || joined.contains("bind") ->
-                "Sugestão: Uma porta já estava em uso temporariamente. Toque em 'Desligar Tudo' na tela Início e ligue novamente."
+                "Sugestão: Uma porta já estava em uso. O MineHost tenta limpar processos antigos ou trocar para a porta alternativa automática — veja o endereço atual na aba Início."
             joined.contains("outdated") || joined.contains("protocol") && joined.contains("error") ->
                 "Sugestão: Versão diferente do cliente. Vá em Servidor -> Trocar Versão e selecione a mesma versão do seu Minecraft."
             joined.contains("invalid resource pack") ->
                 "Sugestão: Um addon/textura importado está corrompido ou incompleto. Verifique na aba Addons."
             joined.contains("cgnat") ->
-                "Sugestão: Operadora em CGNAT detectado. Configure um túnel FRP na aba Rede para amigos de outra internet."
+                "Sugestão: Operadora em CGNAT detectado. Configure um túnel Playit.gg ou FRP na aba Rede para amigos de outra internet."
             else -> null
         }
     }
@@ -317,10 +362,45 @@ fun ConsoleScreen(
             }
         }
 
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF111827)),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    StatusPill("Proxy", snapshot.proxyState)
+                    StatusPill("Lobby", snapshot.lobbyState)
+                    StatusPill("Principal", snapshot.mainState)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        "Porta ${snapshot.activeExternalPort} • RAM ${totalEngineRam} MB",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFD1D5DB)
+                    )
+                    if (snapshot.mainState == ProcessState.STOPPED || snapshot.mainState == ProcessState.ERROR) {
+                        CompactButton(onClick = onStartMain) {
+                            Text("Ligar Principal", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+        }
+
         if (diagnosticTip != null) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF451A03)),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 Text(
                     text = diagnosticTip,
@@ -332,13 +412,19 @@ fun ConsoleScreen(
         }
 
         FlowRow(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            if (tabIdx == 0) {
-                listOf("list", "save-all", "time set day", "weather clear", "help").forEach { quick ->
-                    CompactOutlinedButton(onClick = { onSendCommand("main", quick) }) {
+            if (tabIdx <= 1) {
+                listOf("status", "start", "list", "save-all", "time set day", "weather clear", "help").forEach { quick ->
+                    CompactOutlinedButton(onClick = { onSendCommand(tabs[tabIdx].second, quick) }) {
+                        Text(quick, maxLines = 1, softWrap = false)
+                    }
+                }
+            } else if (tabIdx in 2..3) {
+                listOf("status", "players", "help").forEach { quick ->
+                    CompactOutlinedButton(onClick = { onSendCommand(tabs[tabIdx].second, quick) }) {
                         Text(quick, maxLines = 1, softWrap = false)
                     }
                 }
@@ -350,7 +436,7 @@ fun ConsoleScreen(
                 Spacer(Modifier.width(4.dp))
                 Text("Copiar Log", maxLines = 1, softWrap = false)
             }
-            if (tabIdx <= 2) {
+            if (tabIdx <= 3) {
                 CompactOutlinedButton(onClick = { onClearLogs(tabs[tabIdx].second) }) {
                     Text("Limpar", maxLines = 1, softWrap = false)
                 }
@@ -379,7 +465,7 @@ fun ConsoleScreen(
             }
         }
 
-        if (tabIdx == 0) {
+        if (tabIdx <= 3) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -387,17 +473,14 @@ fun ConsoleScreen(
                 OutlinedTextField(
                     value = cmdInput,
                     onValueChange = { cmdInput = it },
-                    label = { Text("Comando (ex: say Olá, op Steve)") },
+                    label = { Text("Comando (ex: start, status, list, say Olá)") },
                     modifier = Modifier.weight(1f),
-                    singleLine = true
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { submitCmd() })
                 )
                 Spacer(Modifier.width(8.dp))
-                IconButton(onClick = {
-                    if (cmdInput.isNotBlank()) {
-                        onSendCommand(tabs[tabIdx].second, cmdInput)
-                        cmdInput = ""
-                    }
-                }) {
+                IconButton(onClick = submitCmd) {
                     Icon(Icons.Default.Send, "Enviar", tint = EmeraldPrimary)
                 }
             }

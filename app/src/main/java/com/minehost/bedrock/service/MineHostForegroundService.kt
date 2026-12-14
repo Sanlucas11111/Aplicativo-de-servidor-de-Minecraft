@@ -35,6 +35,7 @@ class MineHostForegroundService : Service() {
         const val NOTIF_ID = 4040
 
         const val ACTION_START_HOSTING = "com.minehost.bedrock.ACTION_START_HOSTING"
+        const val ACTION_START_HOSTING_AND_MAIN = "com.minehost.bedrock.ACTION_START_HOSTING_AND_MAIN"
         const val ACTION_START_MAIN = "com.minehost.bedrock.ACTION_START_MAIN"
         const val ACTION_STOP_MAIN = "com.minehost.bedrock.ACTION_STOP_MAIN"
         const val ACTION_STOP_ALL = "com.minehost.bedrock.ACTION_STOP_ALL"
@@ -76,7 +77,8 @@ class MineHostForegroundService : Service() {
         startInForeground(buildNotification("MineHost Bedrock", "Preparando hospedagem..."))
 
         when (intent?.action) {
-            ACTION_START_HOSTING -> {
+            ACTION_START_HOSTING, ACTION_START_HOSTING_AND_MAIN -> {
+                val alsoStartMain = intent.action == ACTION_START_HOSTING_AND_MAIN
                 serviceScope.launch {
                     val activeId = app.preferences.activeServerId.first()
                     val profile = app.database.serverProfileDao().getById(activeId)
@@ -86,6 +88,9 @@ class MineHostForegroundService : Service() {
                     val plugins = app.preferences.currentPlugins()
                     app.orchestrator.startHosting(profile, lobby, policy, plugins)
                     startNotificationUpdater(app)
+                    if (alsoStartMain && app.orchestrator.snapshot.value.hostingActive) {
+                        app.orchestrator.startMainServer("Manual")
+                    }
                 }
             }
             ACTION_START_MAIN -> {

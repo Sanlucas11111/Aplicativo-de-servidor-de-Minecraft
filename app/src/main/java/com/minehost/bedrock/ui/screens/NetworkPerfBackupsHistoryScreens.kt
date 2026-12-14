@@ -41,6 +41,7 @@ import com.minehost.bedrock.core.model.AutomationPolicy
 import com.minehost.bedrock.core.model.BackupRecord
 import com.minehost.bedrock.core.model.ConnectionProbeResult
 import com.minehost.bedrock.core.model.DeviceTelemetry
+import com.minehost.bedrock.core.model.HostingSnapshot
 import com.minehost.bedrock.core.model.ServerProfile
 import com.minehost.bedrock.core.model.TunnelConfig
 import com.minehost.bedrock.core.model.TunnelRuntimeState
@@ -71,6 +72,7 @@ import kotlin.math.roundToInt
 @Composable
 fun NetworkScreen(
     profile: ServerProfile,
+    snapshot: HostingSnapshot,
     localAddresses: LocalAddresses,
     tunnelConfig: TunnelConfig,
     tunnelState: TunnelRuntimeState,
@@ -85,6 +87,7 @@ fun NetworkScreen(
     onStopTunnel: () -> Unit
 ) {
     val context = LocalContext.current
+    val activePort = if (snapshot.hostingActive) snapshot.activeExternalPort else profile.externalPort
     var extPortText by remember(profile.externalPort) { mutableStateOf(profile.externalPort.toString()) }
     var portLocked by remember(profile.id, profile.fixedPortLocked) { mutableStateOf(profile.fixedPortLocked) }
     var tunnelType by remember(tunnelConfig.type) { mutableStateOf(tunnelConfig.type) }
@@ -115,9 +118,12 @@ fun NetworkScreen(
             Text("IP Wi-Fi (LAN): ${localAddresses.wifiIp ?: "Não conectado"}", fontWeight = FontWeight.SemiBold)
             Text("IP Roteador Hotspot: ${localAddresses.hotspotIp ?: "Desativado"}")
             Text(
-                "Porta Externa Fixa: ${profile.externalPort} (UDP/TCP) • Internas: Lobby=${profile.lobbyPort}, Principal=${profile.mainPort}",
+                "Porta Externa Ativa: $activePort (UDP/TCP) • Internas: Lobby=${profile.lobbyPort}, Principal=${profile.mainPort}",
                 style = MaterialTheme.typography.bodySmall
             )
+            snapshot.portFallbackNotice?.let { notice ->
+                Text(notice, color = AmberWarn, style = MaterialTheme.typography.bodySmall)
+            }
 
             SwitchRow("Travar Porta Fixa (não alterar ao reiniciar)", portLocked) { portLocked = it }
 
@@ -150,11 +156,11 @@ fun NetworkScreen(
                     Text("Atualizar", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
                 CompactOutlinedButton(
-                    onClick = { copyToClipboard(context, "IP Local", "${localAddresses.preferredIp}:${profile.externalPort}") },
+                    onClick = { copyToClipboard(context, "IP Local", "${localAddresses.preferredIp}:$activePort") },
                     modifier = Modifier.weight(1f)
                 ) { Text("Copiar IP", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                 CompactOutlinedButton(
-                    onClick = { shareText(context, "Servidor Bedrock: ${localAddresses.preferredIp}:${profile.externalPort}") },
+                    onClick = { shareText(context, "Servidor Bedrock: ${localAddresses.preferredIp}:$activePort") },
                     modifier = Modifier.weight(1f)
                 ) { Text("Enviar", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
             }
@@ -162,10 +168,10 @@ fun NetworkScreen(
 
         SectionCard(title = "Verificador Real (NetherNet 1.26 + RakNet UDP)") {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CompactButton(onClick = { onTestConnection("127.0.0.1", profile.externalPort) }, modifier = Modifier.weight(1f)) {
+                CompactButton(onClick = { onTestConnection("127.0.0.1", activePort) }, modifier = Modifier.weight(1f)) {
                     Text("Testar Proxy Local", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                CompactOutlinedButton(onClick = { onTestConnection(localAddresses.preferredIp, profile.externalPort) }, modifier = Modifier.weight(1f)) {
+                CompactOutlinedButton(onClick = { onTestConnection(localAddresses.preferredIp, activePort) }, modifier = Modifier.weight(1f)) {
                     Text("Testar IP LAN", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -182,7 +188,7 @@ fun NetworkScreen(
                 )
             }
             CompactButton(
-                onClick = { openUrl(context, NetworkUtils.buildBedrockDeepLink(stripMinecraftCodes(profile.name), localAddresses.preferredIp, profile.externalPort)) },
+                onClick = { openUrl(context, NetworkUtils.buildBedrockDeepLink(stripMinecraftCodes(profile.name), localAddresses.preferredIp, activePort)) },
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("Adicionar Servidor Direto no Minecraft", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
@@ -289,7 +295,7 @@ fun PerformanceScreen(
     var idleMin by remember(policy) { mutableFloatStateOf(policy.autoStopIdleMinutes.toFloat()) }
     var requireCharger by remember(policy) { mutableStateOf(policy.requireChargerForAutoWake) }
     var restartMin by remember(policy) { mutableFloatStateOf(policy.scheduledRestartMinutes.toFloat()) }
-    var thermalLimit by remember(policy) { mutableFloatStateOf(policy.thermalPauseCelsius) }
+    var thermalLimit by remember(policy) { mutableFloatStateOf(policy.thermalPauseCelsius.coerceIn(40f, 55f)) }
     var autoCrash by remember(policy) { mutableStateOf(policy.autoRestartOnCrash) }
     var autoBackup by remember(policy) { mutableStateOf(policy.autoBackupOnStop) }
 
@@ -325,7 +331,7 @@ fun PerformanceScreen(
             Slider(value = restartMin, onValueChange = { restartMin = it }, valueRange = 0f..720f)
 
             Text("Limite térmico de segurança: ${thermalLimit.roundToInt()}°C")
-            Slider(value = thermalLimit, onValueChange = { thermalLimit = it }, valueRange = 40f..52f)
+            Slider(value = thermalLimit, onValueChange = { thermalLimit = it }, valueRange = 40f..55f)
 
             SwitchRow("Recuperação automática após falha/crash", autoCrash) { autoCrash = it }
             SwitchRow("Backup automático ao desligar o mundo (Estilo Aternos)", autoBackup) { autoBackup = it }

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -355,6 +354,7 @@ func Run(ctx context.Context, cfgPath string) error {
 	}
 
 	go readConsoleStdin(ctx, srv, store, &rulesMu, &rules, shutdownFn)
+	memtune.WatchParentPID(ctx, "server", shutdownFn)
 
 	memtune.StartMetricsReporter(ctx, "server", 3*time.Second, func() (int, int, string) {
 		return srv.PlayerCount(), srv.MaxPlayerCount(), "main"
@@ -465,7 +465,7 @@ func startMainControlServer(
 		}()
 	})
 
-	ln, err := net.Listen("tcp", cfg.ControlAddr)
+	ln, err := ipc.ListenTCPWithRetry("tcp", cfg.ControlAddr, 2500*time.Millisecond)
 	if err != nil {
 		return nil, err
 	}
@@ -498,6 +498,12 @@ func readConsoleStdin(
 		out := executeAdminCommand(line, srv, store, rulesMu, rules, shutdownFn)
 		if out != "" {
 			fmt.Println(out)
+		}
+	}
+	if ctx.Err() == nil && os.Getenv("MINEHOST_WATCH_STDIN") == "1" {
+		fmt.Println("[MINEHOST_WATCHDOG] role=server parent stdin closed; shutting down")
+		if shutdownFn != nil {
+			shutdownFn()
 		}
 	}
 }

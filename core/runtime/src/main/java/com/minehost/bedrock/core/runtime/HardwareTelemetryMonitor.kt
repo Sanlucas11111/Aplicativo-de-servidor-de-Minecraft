@@ -15,6 +15,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.RandomAccessFile
@@ -42,6 +43,7 @@ class HardwareTelemetryMonitor(
         proxyRss = proxyMb
         lobbyRss = lobbyMb
         mainRss = mainMb
+        _telemetry.update { it.copy(proxyRssMb = proxyMb, lobbyRssMb = lobbyMb, mainRssMb = mainMb) }
     }
 
     fun start() {

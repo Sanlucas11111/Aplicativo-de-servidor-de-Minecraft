@@ -3,6 +3,7 @@ package ipc
 import (
 	"bytes"
 	"encoding/json"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -43,4 +44,30 @@ func PostJSON(client *http.Client, url string, token string, payload any) (*http
 		client = &http.Client{Timeout: 3 * time.Second}
 	}
 	return client.Do(req)
+}
+
+// IsBindRetryable reports whether a socket bind error may resolve once a closing process releases its port.
+func IsBindRetryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "address already in use") ||
+		strings.Contains(m, "only one usage of each socket address") ||
+		strings.Contains(m, "bind:")
+}
+
+// ListenTCPWithRetry binds a local TCP listener with a bounded retry window.
+func ListenTCPWithRetry(network, addr string, maxWait time.Duration) (net.Listener, error) {
+	deadline := time.Now().Add(maxWait)
+	for {
+		ln, err := net.Listen(network, addr)
+		if err == nil {
+			return ln, nil
+		}
+		if !IsBindRetryable(err) || time.Now().After(deadline) {
+			return nil, err
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
 }

@@ -266,10 +266,13 @@ class MainActivity : ComponentActivity() {
                         }
                         composable("console") {
                             ConsoleScreen(
+                                snapshot = snapshot,
+                                telemetry = telemetry,
                                 mainLogs = mainLogs,
                                 lobbyLogs = lobbyLogs,
                                 proxyLogs = proxyLogs,
                                 tunnelLogs = tunnelLogs,
+                                onStartMain = { viewModel.startMainServer() },
                                 onSendCommand = { t, c -> viewModel.sendConsoleCommand(t, c) },
                                 onClearLogs = { t -> viewModel.clearLogs(t) }
                             )
@@ -285,6 +288,7 @@ class MainActivity : ComponentActivity() {
                         composable("network") {
                             NetworkScreen(
                                 profile = profile,
+                                snapshot = snapshot,
                                 localAddresses = localAddresses,
                                 tunnelConfig = tunnelConfig,
                                 tunnelState = tunnelState,

@@ -88,7 +88,8 @@ fun HomeScreen(
     onNavigate: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val preferredAddr = tunnelState.publicAddress ?: "${localAddresses.preferredIp}:${profile.externalPort}"
+    val activePort = if (snapshot.hostingActive) snapshot.activeExternalPort else profile.externalPort
+    val preferredAddr = tunnelState.publicAddress ?: "${localAddresses.preferredIp}:$activePort"
     val totalEngineRam = (telemetry.proxyRssMb + telemetry.lobbyRssMb + telemetry.mainRssMb).toInt()
     val totalOnline = snapshot.mainPlayers.size + snapshot.lobbyPlayers.size
 
@@ -226,26 +227,35 @@ fun HomeScreen(
                 fontWeight = FontWeight.Bold,
                 color = SkyAccent
             )
+            snapshot.portFallbackNotice?.let { notice ->
+                Text(
+                    text = notice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AmberWarn
+                )
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Default.Lock, null, tint = EmeraldPrimary, modifier = Modifier.size(16.dp))
                 Text(
-                    text = if (profile.fixedPortLocked) {
-                        "Porta Fixa ${profile.externalPort} travada (não muda ao desligar)"
+                    text = if (activePort != profile.externalPort) {
+                        "Porta em uso agora: $activePort (configurada: ${profile.externalPort})"
+                    } else if (profile.fixedPortLocked) {
+                        "Porta Fixa $activePort travada (não muda ao desligar)"
                     } else {
-                        "Porta externa: ${profile.externalPort}"
+                        "Porta externa: $activePort"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = EmeraldPrimary
                 )
             }
             localAddresses.hotspotIp?.let { hp ->
-                Text("Hotspot Roteador: $hp:${profile.externalPort}", style = MaterialTheme.typography.bodySmall)
+                Text("Hotspot Roteador: $hp:$activePort", style = MaterialTheme.typography.bodySmall)
             }
             if (tunnelState.publicAddress != null) {
-                Text("Rede Local (LAN + UDP 7551): ${localAddresses.preferredIp}:${profile.externalPort}", style = MaterialTheme.typography.bodySmall)
+                Text("Rede Local (LAN + UDP 7551): ${localAddresses.preferredIp}:$activePort", style = MaterialTheme.typography.bodySmall)
             } else {
                 Text(
-                    "Descoberta LAN (UDP 7551) + Modo Dual 1.26 ativos! Aparece na aba Amigos/Mundos do Wi-Fi ou adicione ${localAddresses.preferredIp}:${profile.externalPort}. Para amigos fora do Wi-Fi (estilo BoraGG), ative um Túnel em Rede.",
+                    "Descoberta LAN (UDP 7551) + Modo Dual 1.26 ativos! Aparece na aba Amigos/Mundos do Wi-Fi ou adicione ${localAddresses.preferredIp}:$activePort. Para amigos fora do Wi-Fi (estilo BoraGG), ative um Túnel em Rede.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -264,7 +274,7 @@ fun HomeScreen(
                     onClick = {
                         val parts = preferredAddr.split(":")
                         val h = parts.firstOrNull() ?: localAddresses.preferredIp
-                        val p = parts.getOrNull(1)?.toIntOrNull() ?: profile.externalPort
+                        val p = parts.getOrNull(1)?.toIntOrNull() ?: activePort
                         shareText(context, "Entre no meu servidor Minecraft Bedrock (${stripMinecraftCodes(profile.name)})!\nEndereço: $h\nPorta: $p")
                     },
                     modifier = Modifier.weight(1f)
@@ -277,7 +287,7 @@ fun HomeScreen(
                     onClick = {
                         val parts = preferredAddr.split(":")
                         val h = parts.firstOrNull() ?: localAddresses.preferredIp
-                        val p = parts.getOrNull(1)?.toIntOrNull() ?: profile.externalPort
+                        val p = parts.getOrNull(1)?.toIntOrNull() ?: activePort
                         openUrl(context, NetworkUtils.buildBedrockDeepLink(stripMinecraftCodes(profile.name), h, p))
                     },
                     modifier = Modifier.weight(1f)

@@ -38,36 +38,41 @@ func ApplyFromEnv(defaultLimitMB int) int {
 
 // StartMetricsReporter emits periodic [MINEHOST_METRICS] lines read by the Android ProcessSupervisor.
 func StartMetricsReporter(ctx context.Context, role string, interval time.Duration, provider func() (players, maxPlayers int, target string)) {
+	emitOnce := func() {
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		rssMB := readProcRssMB()
+		if rssMB <= 0 {
+			rssMB = float64(ms.Sys) / (1024.0 * 1024.0)
+		}
+		players, maxP, target := 0, 0, ""
+		if provider != nil {
+			players, maxP, target = provider()
+		}
+		snap := MetricsSnapshot{
+			Role:      role,
+			RssMB:     round1(rssMB),
+			HeapMB:    round1(float64(ms.HeapAlloc) / (1024.0 * 1024.0)),
+			SysMB:     round1(float64(ms.Sys) / (1024.0 * 1024.0)),
+			Players:   players,
+			MaxOnline: maxP,
+			Target:    target,
+		}
+		if b, err := json.Marshal(snap); err == nil {
+			fmt.Printf("[MINEHOST_METRICS] %s\n", string(b))
+		}
+	}
+
 	ticker := time.NewTicker(interval)
 	go func() {
 		defer ticker.Stop()
+		emitOnce()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				var ms runtime.MemStats
-				runtime.ReadMemStats(&ms)
-				rssMB := readProcRssMB()
-				if rssMB <= 0 {
-					rssMB = float64(ms.Sys) / (1024.0 * 1024.0)
-				}
-				players, maxP, target := 0, 0, ""
-				if provider != nil {
-					players, maxP, target = provider()
-				}
-				snap := MetricsSnapshot{
-					Role:      role,
-					RssMB:     round1(rssMB),
-					HeapMB:    round1(float64(ms.HeapAlloc) / (1024.0 * 1024.0)),
-					SysMB:     round1(float64(ms.Sys) / (1024.0 * 1024.0)),
-					Players:   players,
-					MaxOnline: maxP,
-					Target:    target,
-				}
-				if b, err := json.Marshal(snap); err == nil {
-					fmt.Printf("[MINEHOST_METRICS] %s\n", string(b))
-				}
+				emitOnce()
 			}
 		}
 	}()

@@ -245,7 +245,7 @@ func Run(ctx context.Context, cfgPath string) error {
 		cfg.MaxPlayers = 16
 	}
 	if cfg.MaxRamMB <= 0 {
-		cfg.MaxRamMB = 44
+		cfg.MaxRamMB = 96
 	}
 	world.DefaultBlockRegistry.Finalize()
 	acceptedProtos, _, _, ramFloorMB, perr := bedrocknet.ResolveProtocols(cfg.MinecraftVersion, world.DefaultBlockRegistry)
@@ -259,6 +259,9 @@ func Run(ctx context.Context, cfgPath string) error {
 
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	memtune.WatchParent(ctx, "lobby", cancel)
 
 	logger := ipc.NewConsoleLogger()
 	httpClient := netdns.NewHTTPClient()
@@ -461,7 +464,7 @@ func startControlServer(
 			tc, ok := conns[p.UUID()]
 			mu.RUnlock()
 
-			host, port := resolveTransferTarget(tc.serverAddress, fbHost, fbPort)
+			host, port := ResolveTransferTarget(tc.serverAddress, fbHost, fbPort)
 			if ok && tc.conn != nil {
 				if err := tc.conn.WritePacket(&packet.Transfer{
 					Address: host,
@@ -491,7 +494,7 @@ func startControlServer(
 		ipc.WriteJSON(w, http.StatusOK, map[string]any{"count": len(names), "players": names})
 	})
 
-	ln, err := net.Listen("tcp", cfg.ControlAddr)
+	ln, err := ipc.ListenTCPWithRetry("tcp", cfg.ControlAddr, 2500*time.Millisecond)
 	if err != nil {
 		return nil, err
 	}
@@ -504,7 +507,18 @@ func startControlServer(
 	return httpSrv, nil
 }
 
-func resolveTransferTarget(dialed string, fallbackHost string, fallbackPort int) (string, int) {
+// ResolveTransferTarget cleans dialed addresses (including NetherNet HTTP URLs) to extract transfer host and port.
+func ResolveTransferTarget(dialed string, fallbackHost string, fallbackPort int) (string, int) {
+	dialed = strings.TrimSpace(dialed)
+	lower := strings.ToLower(dialed)
+	if strings.HasPrefix(lower, "https://") {
+		dialed = dialed[len("https://"):]
+	} else if strings.HasPrefix(lower, "http://") {
+		dialed = dialed[len("http://"):]
+	}
+	if slashIdx := strings.IndexByte(dialed, '/'); slashIdx >= 0 {
+		dialed = dialed[:slashIdx]
+	}
 	dialed = strings.TrimSpace(dialed)
 	if dialed == "" {
 		return fallbackHost, fallbackPort

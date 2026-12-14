@@ -15,6 +15,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 private val Context.mineHostDataStore: DataStore<Preferences> by preferencesDataStore(name = "minehost_prefs")
 
@@ -39,8 +42,20 @@ class MineHostPreferences(private val context: Context) {
     }
 
     val automationPolicy: Flow<AutomationPolicy> = context.mineHostDataStore.data.map { prefs ->
-        prefs[Keys.AUTOMATION]?.let { runCatching { json.decodeFromString<AutomationPolicy>(it) }.getOrNull() }
-            ?: AutomationPolicy()
+        prefs[Keys.AUTOMATION]?.let { raw ->
+            runCatching {
+                val rawSchema = runCatching {
+                    json.parseToJsonElement(raw).jsonObject["policySchemaVersion"]?.jsonPrimitive?.intOrNull ?: 0
+                }.getOrDefault(0)
+                val decoded = json.decodeFromString<AutomationPolicy>(raw)
+                if (rawSchema < 2) {
+                    val migratedThermal = if (decoded.thermalPauseCelsius <= 45.5f) 50.0f else decoded.thermalPauseCelsius
+                    decoded.copy(policySchemaVersion = 2, thermalPauseCelsius = migratedThermal)
+                } else {
+                    decoded
+                }
+            }.getOrNull()
+        } ?: AutomationPolicy()
     }
 
     val tunnelConfig: Flow<TunnelConfig> = context.mineHostDataStore.data.map { prefs ->

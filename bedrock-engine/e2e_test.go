@@ -208,9 +208,9 @@ func TestEndToEndProxyLobbyWakeAndTransferToMainServer(t *testing.T) {
 	tmp := t.TempDir()
 	token := "test-ipc-token-123"
 
-	proxyExtPort := freeUDPPort(t)
-	lobbyPort := freeUDPPort(t)
-	mainPort := freeUDPPort(t)
+	proxyExtPort := freeDualPort(t)
+	lobbyPort := freeDualPort(t)
+	mainPort := freeDualPort(t)
 	proxyCtrlPort := freeTCPPort(t)
 	lobbyCtrlPort := freeTCPPort(t)
 	mainCtrlPort := freeTCPPort(t)
@@ -454,9 +454,9 @@ func TestEndToEndNetherNetProxyLobbyWakeAndTransferToMainServer(t *testing.T) {
 	tmp := t.TempDir()
 	token := "test-nn-ipc-token-456"
 
-	proxyExtPort := freeUDPPort(t)
-	lobbyPort := freeUDPPort(t)
-	mainPort := freeUDPPort(t)
+	proxyExtPort := freeDualPort(t)
+	lobbyPort := freeDualPort(t)
+	mainPort := freeDualPort(t)
 	lobbyWebRTCPort := freeUDPPort(t)
 	mainWebRTCPort := freeUDPPort(t)
 	proxyCtrlPort := freeTCPPort(t)
@@ -713,6 +713,28 @@ func TestEndToEndNetherNetProxyLobbyWakeAndTransferToMainServer(t *testing.T) {
 	}
 }
 
+func freeDualPort(t *testing.T) int {
+	t.Helper()
+	for i := 0; i < 32; i++ {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			continue
+		}
+		port := ln.Addr().(*net.TCPAddr).Port
+		_ = ln.Close()
+		pc, uerr := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", port))
+		if uerr == nil {
+			_ = pc.Close()
+			// Re-verify TCP isn't already bound after close.
+			if ln2, terr := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); terr == nil {
+				_ = ln2.Close()
+				return port
+			}
+		}
+	}
+	return freeUDPPort(t)
+}
+
 func freeUDPPort(t *testing.T) int {
 	t.Helper()
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
@@ -760,4 +782,26 @@ func waitForHTTP(t *testing.T, url string, token string) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatalf("timeout waiting for %s", url)
+}
+
+func TestResolveTransferTargetStripsNetherNetSchemeAndPath(t *testing.T) {
+	cases := []struct {
+		dialed string
+		fbHost string
+		fbPort int
+		wantH  string
+		wantP  int
+	}{
+		{"http://192.168.0.9:19132", "127.0.0.1", 19132, "192.168.0.9", 19132},
+		{"https://tunnel.ply.gg:45123/v1/join", "192.168.0.9", 19132, "tunnel.ply.gg", 45123},
+		{"192.168.0.9:19135", "127.0.0.1", 19132, "192.168.0.9", 19135},
+		{"play.example.com", "127.0.0.1", 19132, "play.example.com", 19132},
+		{"", "192.168.0.9", 19135, "192.168.0.9", 19135},
+	}
+	for _, tc := range cases {
+		h, p := lobby.ResolveTransferTarget(tc.dialed, tc.fbHost, tc.fbPort)
+		if h != tc.wantH || p != tc.wantP {
+			t.Fatalf("ResolveTransferTarget(%q) = %s:%d; want %s:%d", tc.dialed, h, p, tc.wantH, tc.wantP)
+		}
+	}
 }

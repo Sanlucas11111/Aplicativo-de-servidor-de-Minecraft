@@ -132,13 +132,14 @@ data class LobbyConfig(
 
 @Serializable
 data class AutomationPolicy(
+    val policySchemaVersion: Int = 2,
     val autoWakeOnJoin: Boolean = true,
     val wakeOnPing: Boolean = false,
     val autoStopEmptyEnabled: Boolean = true,
     val autoStopIdleMinutes: Int = 10,
     val requireChargerForAutoWake: Boolean = false,
     val scheduledRestartMinutes: Int = 0,
-    val thermalPauseCelsius: Float = 45.0f,
+    val thermalPauseCelsius: Float = 50.0f,
     val autoRestartOnCrash: Boolean = true,
     val autoBackupOnStop: Boolean = true
 )
@@ -272,6 +273,8 @@ data class HostingSnapshot(
     val maxPlayers: Int = 6,
     val uptimeSeconds: Long = 0,
     val emptyIdleSeconds: Long = 0,
+    val activeExternalPort: Int = 19132,
+    val portFallbackNotice: String? = null,
     val lastError: String? = null
 )
 

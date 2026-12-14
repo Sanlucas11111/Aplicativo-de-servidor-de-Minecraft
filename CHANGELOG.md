@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.4.0] - 2026-12-14
+
+### Corrigido
+- **`Proxy: Erro` em Xiaomi / Android 16 (`ARM64` / mesmo celular que o Minecraft):**
+  - Adicionado watchdog automático de processo pai (`MINEHOST_WATCH_STDIN` / `MINEHOST_PARENT_PID`) nos binários `proxy`, `lobby` e `server` para encerrar processos órfãos caso o Android feche o app abruptamente, além de limpeza de processos nativos órfãos antes de iniciar uma nova hospedagem.
+  - Substituídas as portas de controle fixas (`28990..28993`) por **portas loopback dinâmicas** por sessão e adicionado retry automático nos listeners HTTP de controle (`ipc.ListenTCPWithRetry`).
+  - Adicionada detecção automática e **fallback inteligente de porta externa** (`19132` -> `19135+`) quando outro app no mesmo celular (como o próprio cliente Minecraft Bedrock em 2º plano) estiver segurando a porta `19132`, exibindo aviso claro com o endereço atualizado.
+  - Elevado o limite padrão de RAM suave (`debug.SetMemoryLimit`) no Proxy (`28 MB -> 64 MB`) e no Lobby (`44 MB -> 96 MB`) para evitar throttling de GC em aparelhos `arm64-v8a`.
+  - `resolveTransferTarget` agora remove prefixos `http://` / `https://` e caminhos `/...` em endereços NetherNet ao executar `packet.Transfer` via túneis Playit/FRP.
+- **Telemetria travada em `RAM do Motor: 0 MB` e `Tempo Ativo: 00:00`:** `StartMetricsReporter` agora emite a primeira leitura no instante `t=0`, o `HardwareTelemetryMonitor` atualiza a UI imediatamente ao receber `[MINEHOST_METRICS]`, e o loop de governança passa a rodar a cada `1s` mesmo em falhas parciais.
+- **Console vazio e comandos digitados sem resposta:**
+  - Nova aba padrão **`Tudo`** combinando `[Proxy]`, `[Lobby]`, `[Principal]` e `[Túnel]`, com barra de status ao vivo e botão 1-toque **"Ligar Principal"**.
+  - Barra de comandos com suporte a **Enter/Send do teclado Android** (`ImeAction.Send`), execução HTTP síncrona (`POST /command`) exibindo a resposta real no Console, e comandos integrados (`start`, `stop`, `status`, `players`, `help`) funcionais mesmo com o Servidor Principal em Standby.
+- **Bloqueio/desligamento térmico aos `45.0°C` em carregadores rápidos:** limite térmico padrão elevado de `45.0°C` para **`50.0°C`** (e preset LG K40S para **`48.5°C`**, slider até `55°C`), com migração automática de preferências salvas em versões anteriores.
+
 ## [1.3.0] - 2026-12-13
 
 ### Corrigido

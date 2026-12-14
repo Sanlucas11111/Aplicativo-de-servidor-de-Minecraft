@@ -232,7 +232,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 autoWakeOnJoin = true,
                 autoStopEmptyEnabled = true,
                 autoStopIdleMinutes = 8,
-                thermalPauseCelsius = 44.0f
+                thermalPauseCelsius = 48.5f
             )
         )
         showMsg("Preset Ultra-Leve LG K40S aplicado (340 MB RAM, 5 chunks, auto-sleep 8 min)!")
@@ -249,7 +249,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun startMainServer() {
         viewModelScope.launch {
             if (!snapshot.value.hostingActive) {
-                MineHostForegroundService.startHosting(app)
+                MineHostForegroundService.sendAction(app, MineHostForegroundService.ACTION_START_HOSTING_AND_MAIN)
             } else {
                 app.orchestrator.startMainServer("Manual")
             }
@@ -303,15 +303,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun sendConsoleCommand(tab: String, cmd: String) {
-        if (cmd.isBlank()) return
+        val trimmed = cmd.trim()
+        if (trimmed.isBlank()) return
+        val lower = trimmed.removePrefix("/").lowercase()
+        if ((lower == "start" || lower == "ligar") && !snapshot.value.hostingActive) {
+            app.orchestrator.mainProcess.appendExternalLog("> $trimmed")
+            app.orchestrator.mainProcess.appendExternalLog("[Console] Ligando Hospedagem (Proxy + Lobby) e iniciando Servidor Principal...")
+            MineHostForegroundService.sendAction(app, MineHostForegroundService.ACTION_START_HOSTING_AND_MAIN)
+            return
+        }
         viewModelScope.launch {
-            val ok = app.orchestrator.sendConsoleCommand(tab, cmd)
+            val ok = app.orchestrator.sendConsoleCommand(tab, trimmed)
             if (!ok) showMsg("Processo '$tab' não está ativo para receber comandos.")
         }
     }
 
     fun clearLogs(tab: String) {
         when (tab) {
+            "all" -> {
+                app.orchestrator.mainProcess.clearLogs()
+                app.orchestrator.lobbyProcess.clearLogs()
+                app.orchestrator.proxyProcess.clearLogs()
+            }
             "main" -> app.orchestrator.mainProcess.clearLogs()
             "lobby" -> app.orchestrator.lobbyProcess.clearLogs()
             "proxy" -> app.orchestrator.proxyProcess.clearLogs()

@@ -98,12 +98,15 @@ func Run(ctx context.Context, cfgPath string) error {
 		cfg.InitialTarget = "lobby"
 	}
 	if cfg.MaxRamMB <= 0 {
-		cfg.MaxRamMB = 28
+		cfg.MaxRamMB = 64
 	}
 	memtune.ApplyFromEnv(cfg.MaxRamMB)
 
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	memtune.WatchParent(ctx, "proxy", cancel)
 
 	logger := ipc.NewConsoleLogger()
 	p := newProxyServer(cfg, logger)
@@ -195,22 +198,12 @@ func isIPv4Host(host string) bool {
 	return ip != nil && ip.To4() != nil
 }
 
-func isBindRetryable(err error) bool {
-	if err == nil {
-		return false
-	}
-	m := strings.ToLower(err.Error())
-	return strings.Contains(m, "address already in use") ||
-		strings.Contains(m, "only one usage of each socket address") ||
-		strings.Contains(m, "bind:")
-}
-
-func listenUDPWithRetry(network, bindAddr string) (*net.UDPConn, error) {
+func listenUDPWithRetry(network, bindAddr string, maxWait time.Duration) (*net.UDPConn, error) {
 	udpAddr, err := net.ResolveUDPAddr(network, bindAddr)
 	if err != nil {
 		return nil, fmt.Errorf("resolve udp bind addr: %w", err)
 	}
-	deadline := time.Now().Add(2500 * time.Millisecond)
+	deadline := time.Now().Add(maxWait)
 	for {
 		udpConn, lerr := net.ListenUDP(network, udpAddr)
 		if lerr == nil {
@@ -218,7 +211,7 @@ func listenUDPWithRetry(network, bindAddr string) (*net.UDPConn, error) {
 			_ = udpConn.SetWriteBuffer(2 * 1024 * 1024)
 			return udpConn, nil
 		}
-		if !isBindRetryable(lerr) || time.Now().After(deadline) {
+		if !ipc.IsBindRetryable(lerr) || time.Now().After(deadline) {
 			return nil, fmt.Errorf("listen udp %s: %w", bindAddr, lerr)
 		}
 		time.Sleep(150 * time.Millisecond)
@@ -234,7 +227,7 @@ func (p *proxyServer) serve(ctx context.Context) error {
 	}
 
 	bindAddr := net.JoinHostPort(p.cfg.ListenHost, strconv.Itoa(p.cfg.ExternalPort))
-	udpConn, err := listenUDPWithRetry(udpNet, bindAddr)
+	udpConn, err := listenUDPWithRetry(udpNet, bindAddr, 2500*time.Millisecond)
 	if err != nil {
 		return err
 	}
@@ -242,24 +235,17 @@ func (p *proxyServer) serve(ctx context.Context) error {
 
 	var tcpLn net.Listener
 	if p.cfg.EnableTCP {
-		tcpDeadline := time.Now().Add(2500 * time.Millisecond)
-		for {
-			tcpLn, err = net.Listen(tcpNet, bindAddr)
-			if err == nil {
-				break
-			}
-			if !isBindRetryable(err) || time.Now().After(tcpDeadline) {
-				_ = udpConn.Close()
-				return fmt.Errorf("listen tcp %s: %w", bindAddr, err)
-			}
-			time.Sleep(150 * time.Millisecond)
+		tcpLn, err = ipc.ListenTCPWithRetry(tcpNet, bindAddr, 2500*time.Millisecond)
+		if err != nil {
+			_ = udpConn.Close()
+			return fmt.Errorf("listen tcp %s: %w", bindAddr, err)
 		}
 		p.tcpListener = tcpLn
 	}
 
 	if p.cfg.EnableLANDiscovery && strings.TrimSpace(p.cfg.LobbyDiscoveryAddr) != "" {
 		discBind := net.JoinHostPort(p.cfg.ListenHost, strconv.Itoa(p.cfg.DiscoveryPort))
-		discConn, derr := listenUDPWithRetry(udpNet, discBind)
+		discConn, derr := listenUDPWithRetry(udpNet, discBind, 600*time.Millisecond)
 		if derr != nil {
 			fmt.Printf("[MINEHOST_PROXY_WARN] descoberta LAN %s indisponivel (%v); seguindo na porta %d\n", discBind, derr, p.cfg.ExternalPort)
 		} else {
@@ -369,7 +355,7 @@ func (p *proxyServer) startControlHTTP() error {
 		})
 	})
 
-	ln, err := net.Listen("tcp", p.cfg.ControlAddr)
+	ln, err := ipc.ListenTCPWithRetry("tcp", p.cfg.ControlAddr, 2500*time.Millisecond)
 	if err != nil {
 		return err
 	}

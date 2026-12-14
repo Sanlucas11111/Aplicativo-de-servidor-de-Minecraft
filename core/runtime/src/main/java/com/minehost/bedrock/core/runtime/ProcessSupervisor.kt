@@ -38,8 +38,36 @@ class ManagedProcess(
     private val context: Context,
     private val logger: FileLogger,
     private val scope: CoroutineScope,
-    private val maxLines: Int = 1200
+    private val maxLines: Int = 1200,
+    private val onMetricsUpdate: (EngineMetricsLine) -> Unit = {}
 ) {
+    companion object {
+        private val ENGINE_MARKERS = listOf("libminehost_engine.so", "libfrpc.so", "libplayit.so")
+
+        fun killOrphanedEngineProcesses(logger: FileLogger): Int {
+            val myPid = android.os.Process.myPid()
+            var killed = 0
+            val procDir = File("/proc")
+            val entries = runCatching { procDir.listFiles() }.getOrNull() ?: return 0
+            for (entry in entries) {
+                val pid = entry.name.toIntOrNull() ?: continue
+                if (pid <= 1 || pid == myPid) continue
+                val cmdFile = File(entry, "cmdline")
+                val cmdLine = runCatching {
+                    cmdFile.readBytes().toString(Charsets.UTF_8).replace('\u0000', ' ').trim()
+                }.getOrNull() ?: continue
+                if (cmdLine.isEmpty()) continue
+                if (ENGINE_MARKERS.any { cmdLine.contains(it) }) {
+                    runCatching {
+                        android.os.Process.killProcess(pid)
+                        killed++
+                        logger.info("cleanup", "Encerrado processo órfão pid=$pid ($cmdLine)")
+                    }
+                }
+            }
+            return killed
+        }
+    }
     private val json = Json { ignoreUnknownKeys = true }
 
     private val _logs = MutableStateFlow<List<String>>(emptyList())
@@ -81,6 +109,8 @@ class ManagedProcess(
             put("MINEHOST_MAX_RAM_MB", maxRamMb.toString())
             put("MINEHOST_DNS", resolveActiveDnsList())
             put("MINEHOST_LOCAL_IPS", resolveLocalIpv4List())
+            put("MINEHOST_WATCH_STDIN", "1")
+            put("MINEHOST_PARENT_PID", android.os.Process.myPid().toString())
             put("GOGC", "75")
         }
 
@@ -99,7 +129,10 @@ class ManagedProcess(
                         if (line.startsWith("[MINEHOST_METRICS] ")) {
                             val raw = line.removePrefix("[MINEHOST_METRICS] ").trim()
                             runCatching { json.decodeFromString<EngineMetricsLine>(raw) }
-                                .onSuccess { _metrics.value = it }
+                                .onSuccess {
+                                    _metrics.value = it
+                                    onMetricsUpdate(it)
+                                }
                         } else {
                             appendLog(line)
                             logFile?.let { f -> runCatching { f.appendText("$line\n", Charsets.UTF_8) } }
@@ -112,6 +145,8 @@ class ManagedProcess(
             } finally {
                 val exit = runCatching { proc.waitFor() }.getOrDefault(-1)
                 _isRunning.value = false
+                _metrics.value = EngineMetricsLine(role = role)
+                onMetricsUpdate(_metrics.value)
                 stdinWriter = null
                 process = null
                 appendLog("[minehost] Processo $role encerrado (código $exit)")
@@ -132,6 +167,11 @@ class ManagedProcess(
         }.getOrDefault(false)
     }
 
+    fun appendExternalLog(line: String, logFile: File? = null) {
+        appendLog(line)
+        logFile?.let { f -> runCatching { f.parentFile?.mkdirs(); f.appendText("$line\n", Charsets.UTF_8) } }
+    }
+
     fun clearLogs() {
         _logs.value = emptyList()
     }
@@ -148,6 +188,8 @@ class ManagedProcess(
         }
         readerJob?.cancel()
         _isRunning.value = false
+        _metrics.value = EngineMetricsLine(role = role)
+        onMetricsUpdate(_metrics.value)
         process = null
         stdinWriter = null
     }
