@@ -276,8 +276,10 @@ fun ConsoleScreen(
     lobbyLogs: List<String>,
     proxyLogs: List<String>,
     tunnelLogs: List<String>,
+    shellLogs: List<String>,
     onStartMain: () -> Unit,
     onSendCommand: (String, String) -> Unit,
+    onRunShellCommand: (String) -> Unit,
     onClearLogs: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -287,7 +289,8 @@ fun ConsoleScreen(
         "Principal" to "main",
         "Lobby" to "lobby",
         "Proxy" to "proxy",
-        "Túnel" to "tunnel"
+        "Túnel" to "tunnel",
+        "Terminal" to "shell"
     )
     val allCombinedLogs = remember(proxyLogs, lobbyLogs, mainLogs, tunnelLogs, snapshot.hostingActive) {
         val combined = buildList {
@@ -314,7 +317,8 @@ fun ConsoleScreen(
         }
         2 -> lobbyLogs
         3 -> proxyLogs
-        else -> tunnelLogs
+        4 -> tunnelLogs
+        else -> shellLogs
     }
     var cmdInput by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -322,8 +326,12 @@ fun ConsoleScreen(
     val submitCmd: () -> Unit = {
         val trimmed = cmdInput.trim()
         if (trimmed.isNotBlank()) {
-            val target = if (tabs[tabIdx].second == "tunnel") "main" else tabs[tabIdx].second
-            onSendCommand(target, trimmed)
+            if (tabIdx == 5) {
+                onRunShellCommand(trimmed)
+            } else {
+                val target = if (tabs[tabIdx].second == "tunnel") "main" else tabs[tabIdx].second
+                onSendCommand(target, trimmed)
+            }
             cmdInput = ""
         }
     }
@@ -428,6 +436,12 @@ fun ConsoleScreen(
                         Text(quick, maxLines = 1, softWrap = false)
                     }
                 }
+            } else if (tabIdx == 5) {
+                listOf("uname -a", "ip addr", "ps", "df -h", "meminfo", "portas", "help").forEach { quick ->
+                    CompactOutlinedButton(onClick = { onRunShellCommand(quick) }) {
+                        Text(quick, maxLines = 1, softWrap = false)
+                    }
+                }
             }
             CompactOutlinedButton(onClick = {
                 copyToClipboard(context, "Log MineHost", activeLogs.joinToString("\n"))
@@ -436,7 +450,7 @@ fun ConsoleScreen(
                 Spacer(Modifier.width(4.dp))
                 Text("Copiar Log", maxLines = 1, softWrap = false)
             }
-            if (tabIdx <= 3) {
+            if (tabIdx != 4) {
                 CompactOutlinedButton(onClick = { onClearLogs(tabs[tabIdx].second) }) {
                     Text("Limpar", maxLines = 1, softWrap = false)
                 }
@@ -465,7 +479,7 @@ fun ConsoleScreen(
             }
         }
 
-        if (tabIdx <= 3) {
+        if (tabIdx != 4) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -473,7 +487,15 @@ fun ConsoleScreen(
                 OutlinedTextField(
                     value = cmdInput,
                     onValueChange = { cmdInput = it },
-                    label = { Text("Comando (ex: start, status, list, say Olá)") },
+                    label = {
+                        Text(
+                            if (tabIdx == 5) {
+                                "Shell POSIX (ex: uname -a, ip addr, ps)"
+                            } else {
+                                "Comando (ex: start, status, list, say Olá)"
+                            }
+                        )
+                    },
                     modifier = Modifier.weight(1f),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),

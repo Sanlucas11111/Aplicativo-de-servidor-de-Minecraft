@@ -85,6 +85,7 @@ class DualServerOrchestrator(
 
     val proxyProcess = ManagedProcess("proxy", context, logger, scope, onMetricsUpdate = { syncTelemetryRss() })
     val lobbyProcess = ManagedProcess("lobby", context, logger, scope, onMetricsUpdate = { syncTelemetryRss() })
+    val standbyProcess = ManagedProcess("standby", context, logger, scope, onMetricsUpdate = { syncTelemetryRss() })
     val mainProcess = ManagedProcess("main", context, logger, scope, onMetricsUpdate = { syncTelemetryRss() })
 
     private fun allocateLoopbackPort(fallback: Int): Int =
@@ -92,9 +93,12 @@ class DualServerOrchestrator(
             .getOrDefault(fallback)
 
     private fun syncTelemetryRss() {
+        val standbyRss = standbyProcess.metrics.value.rss_mb
+        val proxyRss = if (standbyProcess.isRunning.value) 0f else proxyProcess.metrics.value.rss_mb
+        val lobbyRss = if (standbyProcess.isRunning.value) standbyRss else lobbyProcess.metrics.value.rss_mb
         telemetryMonitor.updateProcessRss(
-            proxyMb = proxyProcess.metrics.value.rss_mb,
-            lobbyMb = lobbyProcess.metrics.value.rss_mb,
+            proxyMb = proxyRss,
+            lobbyMb = lobbyRss,
             mainMb = mainProcess.metrics.value.rss_mb
         )
     }
@@ -156,6 +160,7 @@ class DualServerOrchestrator(
 
         layout.ensureDirectories()
         explicitHostingStop.set(false)
+        standbyProcess.stopSync(2)
         proxyProcess.stopSync(2)
         lobbyProcess.stopSync(2)
         val killedOrphans = ManagedProcess.killOrphanedEngineProcesses(logger)
@@ -194,22 +199,22 @@ class DualServerOrchestrator(
         }
         startGovernanceLoop()
 
-        startLobbyInternal(bin, profile, lobby, activePort)
-        val lobbyUp = waitForProcessHttp(lobbyProcess, "http://$lobbyCtrlAddr/players", 10_000)
+        startStandbyInternal(bin, profile, lobby, policy, initialTarget = "lobby", externalPort = activePort)
+        val lobbyUp = waitForProcessHttp(standbyProcess, "http://$lobbyCtrlAddr/players", 10_000)
         if (!lobbyUp) {
-            val reason = extractFailureReason(lobbyProcess, "Falha ao iniciar servidor Lobby.")
-            _snapshot.update { it.copy(lobbyState = ProcessState.ERROR, lastError = reason) }
+            val reason = extractFailureReason(standbyProcess, "Falha ao iniciar servidor Lobby.")
+            _snapshot.update { it.copy(lobbyState = ProcessState.ERROR, proxyState = ProcessState.ERROR, lastError = reason) }
             recordEvent("ERROR", "Falha no Lobby", reason, isWarning = true)
             return@withLock
         }
         _snapshot.update { it.copy(lobbyState = ProcessState.ONLINE, hostingActive = true, lastError = null) }
 
-        startProxyInternal(bin, profile, policy, initialTarget = "lobby", externalPort = activePort)
-        var proxyUp = waitForProcessHttp(proxyProcess, "http://$proxyCtrlAddr/status", 10_000)
+        var proxyUp = waitForProcessHttp(standbyProcess, "http://$proxyCtrlAddr/status", 10_000)
         if (!proxyUp && activePort == requestedPort) {
             val retryPort = withContext(Dispatchers.IO) { NetworkUtils.findNextFreePort(19135) }
             if (retryPort != activePort) {
-                proxyProcess.stopSync(2)
+                standbyProcess.stopSync(2)
+                lobbyCtrlAddr = "127.0.0.1:${allocateLoopbackPort(28992)}"
                 proxyCtrlAddr = "127.0.0.1:${allocateLoopbackPort(28990)}"
                 activePort = retryPort
                 fallbackNotice = "Porta $requestedPort não pôde ser aberta (ocupada no sistema). Proxy iniciado na porta alternativa $retryPort!"
@@ -221,18 +226,22 @@ class DualServerOrchestrator(
                     )
                 }
                 recordEvent("PORT", "Porta Alternativa Ativada ($retryPort)", fallbackNotice, isWarning = true)
-                startProxyInternal(bin, profile, policy, initialTarget = "lobby", externalPort = activePort)
-                proxyUp = waitForProcessHttp(proxyProcess, "http://$proxyCtrlAddr/status", 10_000)
+                startStandbyInternal(bin, profile, lobby, policy, initialTarget = "lobby", externalPort = activePort)
+                if (waitForProcessHttp(standbyProcess, "http://$lobbyCtrlAddr/players", 10_000)) {
+                    _snapshot.update { it.copy(lobbyState = ProcessState.ONLINE) }
+                }
+                proxyUp = waitForProcessHttp(standbyProcess, "http://$proxyCtrlAddr/status", 10_000)
             }
         }
         if (!proxyUp) {
-            val reason = extractFailureReason(proxyProcess, "Falha ao iniciar Proxy Bedrock.")
+            val reason = extractFailureReason(standbyProcess, "Falha ao iniciar Proxy Bedrock.")
             _snapshot.update { it.copy(proxyState = ProcessState.ERROR, lastError = reason) }
             recordEvent("ERROR", "Falha no Proxy", reason, isWarning = true)
             return@withLock
         }
         _snapshot.update {
             it.copy(
+                lobbyState = ProcessState.ONLINE,
                 proxyState = ProcessState.ONLINE,
                 proxyTarget = ProxyTarget.LOBBY,
                 hostingActive = true,
@@ -245,7 +254,7 @@ class DualServerOrchestrator(
         val tunnelCfg = preferences.currentTunnel()
         tunnelController.start(tunnelCfg, activePort)
 
-        recordEvent("HOSTING", "Modo Hospedagem Ativo", "Proxy (porta $activePort) e Lobby de Espera prontos. Servidor principal em standby (0 MB RAM).")
+        recordEvent("HOSTING", "Modo Hospedagem Ativo", "Standby Unificado Termux-Style (Proxy porta $activePort + Lobby) pronto. Servidor principal em standby (0 MB RAM).")
     }
 
     suspend fun startMainServer(triggerSource: String = "Manual") {
@@ -489,8 +498,9 @@ class DualServerOrchestrator(
         governanceJob?.cancel()
         stopMainInternal("Encerramento total da hospedagem")
         tunnelController.stop()
-        proxyProcess.stopSync(4)
-        lobbyProcess.stopSync(4)
+        standbyProcess.stopSync(4)
+        proxyProcess.stopSync(2)
+        lobbyProcess.stopSync(2)
         runCatching { ipcSocket?.close() }
         ipcSocket = null
         _snapshot.value = HostingSnapshot()
@@ -499,12 +509,23 @@ class DualServerOrchestrator(
 
     suspend fun restartLobby() = lifecycleMutex.withLock {
         val bin = locator.engineBinary() ?: return@withLock
-        lobbyProcess.stopSync(4)
+        standbyProcess.stopSync(4)
+        lobbyProcess.stopSync(2)
+        proxyProcess.stopSync(2)
+        lobbyCtrlAddr = "127.0.0.1:${allocateLoopbackPort(28992)}"
+        proxyCtrlAddr = "127.0.0.1:${allocateLoopbackPort(28990)}"
         val extPort = _snapshot.value.activeExternalPort
-        startLobbyInternal(bin, activeProfile, activeLobby, extPort)
-        waitForProcessHttp(lobbyProcess, "http://$lobbyCtrlAddr/players", 8_000)
-        _snapshot.update { it.copy(lobbyState = ProcessState.ONLINE) }
-        recordEvent("LOBBY", "Lobby Reiniciado", "Configurações de mensagens atualizadas.")
+        val tgt = if (_snapshot.value.mainState == ProcessState.ONLINE) "main" else "lobby"
+        startStandbyInternal(bin, activeProfile, activeLobby, activePolicy, tgt, extPort)
+        val lOk = waitForProcessHttp(standbyProcess, "http://$lobbyCtrlAddr/players", 8_000)
+        val pOk = waitForProcessHttp(standbyProcess, "http://$proxyCtrlAddr/status", 8_000)
+        _snapshot.update {
+            it.copy(
+                lobbyState = if (lOk) ProcessState.ONLINE else ProcessState.ERROR,
+                proxyState = if (pOk) ProcessState.ONLINE else ProcessState.ERROR
+            )
+        }
+        recordEvent("LOBBY", "Standby (Lobby + Proxy) Reiniciado", "Configurações de mensagens atualizadas.")
     }
 
     suspend fun sendTestProgressToLobby() {
@@ -556,7 +577,8 @@ class DualServerOrchestrator(
         }
 
         if (lower == "status") {
-            val totalRam = (proxyProcess.metrics.value.rss_mb + lobbyProcess.metrics.value.rss_mb + mainProcess.metrics.value.rss_mb).toInt()
+            val standbyRss = if (standbyProcess.isRunning.value) standbyProcess.metrics.value.rss_mb else (proxyProcess.metrics.value.rss_mb + lobbyProcess.metrics.value.rss_mb)
+            val totalRam = (standbyRss + mainProcess.metrics.value.rss_mb).toInt()
             val summary = "[Console] Proxy=${snap.proxyState} (porta ${snap.activeExternalPort}) | Lobby=${snap.lobbyState} (${snap.lobbyPlayers.size} jog.) | Principal=${snap.mainState} (${snap.mainPlayers.size}/${snap.maxPlayers} jog.) | RAM=${totalRam}MB"
             destProcess.appendExternalLog(summary, mainLogFile)
             return true
@@ -613,9 +635,7 @@ class DualServerOrchestrator(
         return false
     }
 
-    private fun startLobbyInternal(bin: File, profile: ServerProfile, lobby: LobbyConfig, externalPort: Int = profile.externalPort) {
-        layout.ensureDirectories()
-        _snapshot.update { it.copy(lobbyState = ProcessState.STARTING) }
+    private fun writeLobbyConfigFile(profile: ServerProfile, lobby: LobbyConfig, externalPort: Int): File {
         val cfgFile = File(layout.serverDir, "lobby_runtime.json")
         val fbHost = NetworkUtils.detectLocalAddresses().preferredIp
         val netherEnabled = profile.transportMode != TransportMode.RAKNET
@@ -644,39 +664,15 @@ class DualServerOrchestrator(
             minecraft_version = profile.minecraftVersion.wireValue
         )
         cfgFile.writeText(json.encodeToString(wire), Charsets.UTF_8)
-        lobbyProcess.start(
-            binary = bin,
-            args = listOf("lobby", "--config", cfgFile.absolutePath),
-            workDir = layout.rootDir,
-            maxRamMb = 96,
-            logFile = File(layout.logsDir, "lobby.log"),
-            onExit = { code ->
-                if (!explicitHostingStop.get() && code != 0) {
-                    val reason = extractFailureReason(lobbyProcess, "Lobby caiu (código $code)")
-                    _snapshot.update { it.copy(lobbyState = ProcessState.ERROR, lastError = reason) }
-                    scope.launch {
-                        recordEvent("CRASH", "Lobby caiu (código $code)", reason, isWarning = true)
-                        if (activePolicy.autoRestartOnCrash && _snapshot.value.hostingActive) {
-                            delay(2000)
-                            startLobbyInternal(bin, activeProfile, activeLobby, _snapshot.value.activeExternalPort)
-                        }
-                    }
-                } else {
-                    _snapshot.update { it.copy(lobbyState = ProcessState.STOPPED, lobbyPlayers = emptyList()) }
-                }
-            }
-        )
+        return cfgFile
     }
 
-    private fun startProxyInternal(
-        bin: File,
+    private fun writeProxyConfigFile(
         profile: ServerProfile,
         policy: AutomationPolicy,
         initialTarget: String,
-        externalPort: Int = profile.externalPort
-    ) {
-        layout.ensureDirectories()
-        _snapshot.update { it.copy(proxyState = ProcessState.STARTING) }
+        externalPort: Int
+    ): File {
         val cfgFile = File(layout.serverDir, "proxy_runtime.json")
         val netherEnabled = profile.transportMode != TransportMode.RAKNET
         val wire = ProxyWireConfig(
@@ -701,26 +697,63 @@ class DualServerOrchestrator(
             max_ram_mb = 64
         )
         cfgFile.writeText(json.encodeToString(wire), Charsets.UTF_8)
-        proxyProcess.start(
+        return cfgFile
+    }
+
+    private fun startStandbyInternal(
+        bin: File,
+        profile: ServerProfile,
+        lobby: LobbyConfig,
+        policy: AutomationPolicy,
+        initialTarget: String,
+        externalPort: Int
+    ) {
+        layout.ensureDirectories()
+        _snapshot.update { it.copy(lobbyState = ProcessState.STARTING, proxyState = ProcessState.STARTING) }
+        val lobbyCfg = writeLobbyConfigFile(profile, lobby, externalPort)
+        val proxyCfg = writeProxyConfigFile(profile, policy, initialTarget, externalPort)
+        val lobbyLogFile = File(layout.logsDir, "lobby.log")
+        val proxyLogFile = File(layout.logsDir, "proxy.log")
+
+        standbyProcess.start(
             binary = bin,
-            args = listOf("proxy", "--config", cfgFile.absolutePath),
+            args = listOf(
+                "standby",
+                "--lobby-config", lobbyCfg.absolutePath,
+                "--proxy-config", proxyCfg.absolutePath
+            ),
             workDir = layout.rootDir,
-            maxRamMb = 64,
-            logFile = File(layout.logsDir, "proxy.log"),
+            maxRamMb = 144,
+            logFile = proxyLogFile,
+            onLine = { line ->
+                val isProxyLine = line.contains("PROXY", ignoreCase = true) ||
+                    line.contains("[MINEHOST_WAKE", ignoreCase = true)
+                val isLobbyLine = line.contains("LOBBY", ignoreCase = true) ||
+                    line.contains("Dragonfly", ignoreCase = true) ||
+                    line.contains("dimension=", ignoreCase = true)
+                if (isProxyLine) {
+                    proxyProcess.appendExternalLog(line)
+                } else if (isLobbyLine) {
+                    lobbyProcess.appendExternalLog(line, lobbyLogFile)
+                } else {
+                    proxyProcess.appendExternalLog(line)
+                    lobbyProcess.appendExternalLog(line, lobbyLogFile)
+                }
+            },
             onExit = { code ->
                 if (!explicitHostingStop.get() && code != 0) {
-                    val reason = extractFailureReason(proxyProcess, "Proxy caiu (código $code)")
-                    _snapshot.update { it.copy(proxyState = ProcessState.ERROR, lastError = reason) }
+                    val reason = extractFailureReason(standbyProcess, "Standby (Lobby+Proxy) caiu (código $code)")
+                    _snapshot.update { it.copy(lobbyState = ProcessState.ERROR, proxyState = ProcessState.ERROR, lastError = reason) }
                     scope.launch {
-                        recordEvent("CRASH", "Proxy caiu (código $code)", reason, isWarning = true)
+                        recordEvent("CRASH", "Standby caiu (código $code)", reason, isWarning = true)
                         if (activePolicy.autoRestartOnCrash && _snapshot.value.hostingActive) {
                             delay(2000)
                             val tgt = if (_snapshot.value.mainState == ProcessState.ONLINE) "main" else "lobby"
-                            startProxyInternal(bin, activeProfile, activePolicy, tgt, _snapshot.value.activeExternalPort)
+                            startStandbyInternal(bin, activeProfile, activeLobby, activePolicy, tgt, _snapshot.value.activeExternalPort)
                         }
                     }
                 } else {
-                    _snapshot.update { it.copy(proxyState = ProcessState.STOPPED) }
+                    _snapshot.update { it.copy(lobbyState = ProcessState.STOPPED, proxyState = ProcessState.STOPPED, lobbyPlayers = emptyList()) }
                 }
             }
         )
@@ -939,7 +972,10 @@ class DualServerOrchestrator(
         val bin = locator.engineBinary() ?: return@withLock
         activeProfile = profile
         val tgt = if (_snapshot.value.mainState == ProcessState.ONLINE) "main" else "lobby"
-        proxyProcess.stopSync(4)
+        standbyProcess.stopSync(4)
+        proxyProcess.stopSync(2)
+        lobbyProcess.stopSync(2)
+        lobbyCtrlAddr = "127.0.0.1:${allocateLoopbackPort(28992)}"
         proxyCtrlAddr = "127.0.0.1:${allocateLoopbackPort(28990)}"
         val requestedPort = profile.externalPort.coerceIn(1024, 65535)
         val free = withContext(Dispatchers.IO) {
@@ -952,15 +988,22 @@ class DualServerOrchestrator(
             null
         }
         _snapshot.update { it.copy(activeExternalPort = chosenPort, portFallbackNotice = notice, lastError = null) }
-        startProxyInternal(bin, profile, activePolicy, tgt, chosenPort)
-        val up = waitForProcessHttp(proxyProcess, "http://$proxyCtrlAddr/status", 8_000)
-        if (up) {
-            _snapshot.update { it.copy(proxyState = ProcessState.ONLINE, lastError = null) }
+        startStandbyInternal(bin, profile, activeLobby, activePolicy, tgt, chosenPort)
+        val lOk = waitForProcessHttp(standbyProcess, "http://$lobbyCtrlAddr/players", 8_000)
+        val pOk = waitForProcessHttp(standbyProcess, "http://$proxyCtrlAddr/status", 8_000)
+        if (lOk && pOk) {
+            _snapshot.update { it.copy(lobbyState = ProcessState.ONLINE, proxyState = ProcessState.ONLINE, lastError = null) }
             tunnelController.start(preferences.currentTunnel(), chosenPort)
-            recordEvent("PORT", "Porta Atualizada ($chosenPort)", "Proxy e túnel atualizados para porta $chosenPort.")
+            recordEvent("PORT", "Porta Atualizada ($chosenPort)", "Standby (Proxy+Lobby) e túnel atualizados para porta $chosenPort.")
         } else {
-            val reason = extractFailureReason(proxyProcess, "Falha ao reiniciar Proxy na porta $chosenPort.")
-            _snapshot.update { it.copy(proxyState = ProcessState.ERROR, lastError = reason) }
+            val reason = extractFailureReason(standbyProcess, "Falha ao reiniciar Proxy na porta $chosenPort.")
+            _snapshot.update {
+                it.copy(
+                    lobbyState = if (lOk) ProcessState.ONLINE else ProcessState.ERROR,
+                    proxyState = if (pOk) ProcessState.ONLINE else ProcessState.ERROR,
+                    lastError = reason
+                )
+            }
             recordEvent("ERROR", "Falha ao trocar porta", reason, isWarning = true)
         }
     }

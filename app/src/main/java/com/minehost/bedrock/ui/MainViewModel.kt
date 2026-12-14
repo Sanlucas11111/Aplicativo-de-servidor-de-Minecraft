@@ -25,6 +25,7 @@ import com.minehost.bedrock.core.network.LocalAddresses
 import com.minehost.bedrock.core.network.NetworkUtils
 import com.minehost.bedrock.core.network.UpnpPortMapper
 import com.minehost.bedrock.core.network.UpnpResult
+import com.minehost.bedrock.core.runtime.TermuxEnvironmentBridge
 import com.minehost.bedrock.core.server.FileEntryInfo
 import com.minehost.bedrock.core.server.OnlineAddonHit
 import com.minehost.bedrock.core.server.PlayerAdminLists
@@ -54,6 +55,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val lobbyLogs: StateFlow<List<String>> = app.orchestrator.lobbyProcess.logs
     val proxyLogs: StateFlow<List<String>> = app.orchestrator.proxyProcess.logs
     val tunnelLogs: StateFlow<List<String>> = app.tunnelController.logs
+    private val _shellLogs = MutableStateFlow(
+        listOf(
+            "[Terminal POSIX MineHost] Pronto (sem root e sem precisar instalar Termux).",
+            "[Terminal POSIX MineHost] Toque em um atalho acima ou digite um comando (ex: uname -a, ip addr, ps, df -h, help)."
+        )
+    )
+    val shellLogs: StateFlow<List<String>> = _shellLogs.asStateFlow()
+
+    val isTermuxInstalled: Boolean
+        get() = TermuxEnvironmentBridge.isTermuxInstalled(app)
 
     val lobbyConfig: StateFlow<LobbyConfig> = prefs.lobbyConfig
         .stateIn(viewModelScope, SharingStarted.Eagerly, LobbyConfig())
@@ -318,6 +329,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun runEmbeddedShellCommand(cmd: String) {
+        val trimmed = cmd.trim()
+        if (trimmed.isBlank()) return
+        _shellLogs.value = (_shellLogs.value + "$ $trimmed").takeLast(400)
+        viewModelScope.launch {
+            val res = TermuxEnvironmentBridge.executeEmbeddedShell(app, app.storageLayout.rootDir, trimmed)
+            _shellLogs.value = (_shellLogs.value + res.lines).takeLast(400)
+        }
+    }
+
+    fun openExternalTermux() {
+        if (!TermuxEnvironmentBridge.openTermuxApp(app)) {
+            showMsg("Aplicativo Termux não encontrado; o MineHost já inclui terminal POSIX nativo.")
+        }
+    }
+
     fun clearLogs(tab: String) {
         when (tab) {
             "all" -> {
@@ -328,6 +355,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             "main" -> app.orchestrator.mainProcess.clearLogs()
             "lobby" -> app.orchestrator.lobbyProcess.clearLogs()
             "proxy" -> app.orchestrator.proxyProcess.clearLogs()
+            "shell" -> _shellLogs.value = listOf("[Terminal POSIX MineHost] Histórico limpo.")
         }
     }
 

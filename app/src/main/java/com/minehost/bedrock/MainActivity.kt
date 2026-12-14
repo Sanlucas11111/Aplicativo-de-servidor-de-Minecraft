@@ -94,6 +94,7 @@ class MainActivity : ComponentActivity() {
                 val lobbyLogs by viewModel.lobbyLogs.collectAsState()
                 val proxyLogs by viewModel.proxyLogs.collectAsState()
                 val tunnelLogs by viewModel.tunnelLogs.collectAsState()
+                val shellLogs by viewModel.shellLogs.collectAsState()
                 val playerLists by viewModel.playerLists.collectAsState()
                 val probeResult by viewModel.probeResult.collectAsState()
                 val upnpResult by viewModel.upnpResult.collectAsState()
@@ -272,8 +273,10 @@ class MainActivity : ComponentActivity() {
                                 lobbyLogs = lobbyLogs,
                                 proxyLogs = proxyLogs,
                                 tunnelLogs = tunnelLogs,
+                                shellLogs = shellLogs,
                                 onStartMain = { viewModel.startMainServer() },
                                 onSendCommand = { t, c -> viewModel.sendConsoleCommand(t, c) },
+                                onRunShellCommand = { c -> viewModel.runEmbeddedShellCommand(c) },
                                 onClearLogs = { t -> viewModel.clearLogs(t) }
                             )
                         }
@@ -307,8 +310,10 @@ class MainActivity : ComponentActivity() {
                             PerformanceScreen(
                                 telemetry = telemetry,
                                 policy = policy,
+                                isTermuxInstalled = viewModel.isTermuxInstalled,
                                 onSavePolicy = { viewModel.saveAutomationPolicy(it) },
-                                onApplyK40sPreset = { viewModel.applyLgK40sUltraPreset() }
+                                onApplyK40sPreset = { viewModel.applyLgK40sUltraPreset() },
+                                onOpenTermux = { viewModel.openExternalTermux() }
                             )
                         }
                         composable("backups") {

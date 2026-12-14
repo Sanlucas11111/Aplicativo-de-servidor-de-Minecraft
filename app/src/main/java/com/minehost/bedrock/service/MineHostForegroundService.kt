@@ -62,6 +62,7 @@ class MineHostForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
     private var notifJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -210,6 +211,10 @@ class MineHostForegroundService : Service() {
                 setReferenceCounted(false)
                 acquire()
             }
+            multicastLock = wm.createMulticastLock("MineHost::LanMulticastLock").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
         }
     }
 
@@ -217,6 +222,7 @@ class MineHostForegroundService : Service() {
         notifJob?.cancel()
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
+        runCatching { if (multicastLock?.isHeld == true) multicastLock?.release() }
         serviceScope.cancel()
         super.onDestroy()
     }

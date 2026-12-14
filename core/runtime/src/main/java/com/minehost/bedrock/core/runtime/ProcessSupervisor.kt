@@ -44,6 +44,26 @@ class ManagedProcess(
     companion object {
         private val ENGINE_MARKERS = listOf("libminehost_engine.so", "libfrpc.so", "libplayit.so")
 
+        /**
+         * Prepares a Termux-compatible POSIX environment directory tree inside app storage
+         * (HOME, TMPDIR, PREFIX, PATH, SSL_CERT_DIR, UTF-8) without needing root or external Termux.
+         */
+        fun populatePosixEnvironment(env: MutableMap<String, String>, context: Context, workDir: File) {
+            val usrDir = File(workDir, "usr").apply { mkdirs() }
+            val tmpDir = File(usrDir, "tmp").apply { mkdirs() }
+            val homeDir = File(workDir, "home").apply { mkdirs() }
+            val nativeDir = context.applicationInfo.nativeLibraryDir
+            env["HOME"] = homeDir.absolutePath
+            env["TMPDIR"] = tmpDir.absolutePath
+            env["TEMP"] = tmpDir.absolutePath
+            env["TMP"] = tmpDir.absolutePath
+            env["PREFIX"] = usrDir.absolutePath
+            env["PATH"] = "$nativeDir:/system/bin:/system/xbin"
+            env["LANG"] = "C.UTF-8"
+            env["TERM"] = "xterm-256color"
+            env["SSL_CERT_DIR"] = "/system/etc/security/cacerts:/apex/com.android.conscrypt/cacerts"
+        }
+
         fun killOrphanedEngineProcesses(logger: FileLogger): Int {
             val myPid = android.os.Process.myPid()
             var killed = 0
@@ -105,7 +125,7 @@ class ManagedProcess(
         pb.directory(workDir)
         pb.redirectErrorStream(true)
         pb.environment().apply {
-            put("HOME", workDir.absolutePath)
+            populatePosixEnvironment(this, context, workDir)
             put("MINEHOST_MAX_RAM_MB", maxRamMb.toString())
             put("MINEHOST_DNS", resolveActiveDnsList())
             put("MINEHOST_LOCAL_IPS", resolveLocalIpv4List())
@@ -150,6 +170,9 @@ class ManagedProcess(
                 stdinWriter = null
                 process = null
                 appendLog("[minehost] Processo $role encerrado (código $exit)")
+                if (exit == 137 || exit == 9) {
+                    appendLog("[minehost] [AVISO TERMUX/ANDROID] Processo $role encerrado pelo Android (SIGKILL / código $exit - Phantom Process Killer ou Economia de Bateria). Veja a tela Desempenho para liberar processos filhos!")
+                }
                 logger.info(role, "Process exited with code $exit")
                 onExit(exit)
             }

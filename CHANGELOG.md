@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.5.0] - 2026-12-14
+
+### Adicionado (Integração Estilo Termux em Código Limpo MIT)
+- **Modo `standby` Unificado (1 Processo = Proxy + Lobby):** novo subcomando `standby` em `bedrock-engine/internal/standby` executando Lobby + Smart Proxy no mesmo runtime Go para reduzir pela metade o número de processos filhos (mitigando o *Phantom Process Killer* do Android 12–16) e economizar ~35–45 MB de RAM.
+- **Blindagem de Sinais POSIX estilo `termux.c`:** `ConfigurePosixSignals()` ignora `SIGHUP` e `SIGPIPE` em Unix/Android (`signals_unix.go`), evitando quedas quando sockets TCP ou sessões PTY são reiniciados.
+- **Ambiente POSIX Completo no Runtime (`ProcessSupervisor` + `TermuxEnvironmentBridge`):** configura `HOME`, `TMPDIR`, `TEMP`, `TMP`, `PREFIX`, `PATH`, `LANG=C.UTF-8`, `TERM=xterm-256color` e `SSL_CERT_DIR` sem root e sem precisar instalar o app Termux, além de diagnosticar encerramentos por `SIGKILL` (`137`/`9`).
+- **Aba `Terminal` Embutida no Console + Ponte `RUN_COMMAND`:** nova aba **Terminal** executando comandos de diagnóstico no shell local (`/system/bin/sh` com atalhos `uname -a`, `ip addr`, `ps`, `df -h`, `meminfo`, `portas`), além de permissão/queries `com.termux.RUN_COMMAND` e atalho direto para Opções do Desenvolvedor na tela **Desempenho**.
+- **`MulticastLock` no `MineHostForegroundService`:** mantém a descoberta LAN (UDP `7551` / RakNet `19132`) ativa junto com `WakeLock` e `WifiLock` mesmo com a tela desligada.
+
 ## [1.4.0] - 2026-12-14
 
 ### Corrigido

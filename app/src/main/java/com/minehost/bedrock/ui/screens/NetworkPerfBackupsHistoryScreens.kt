@@ -285,8 +285,10 @@ fun NetworkScreen(
 fun PerformanceScreen(
     telemetry: DeviceTelemetry,
     policy: AutomationPolicy,
+    isTermuxInstalled: Boolean,
     onSavePolicy: (AutomationPolicy) -> Unit,
-    onApplyK40sPreset: () -> Unit
+    onApplyK40sPreset: () -> Unit,
+    onOpenTermux: () -> Unit
 ) {
     val context = LocalContext.current
     var autoWake by remember(policy) { mutableStateOf(policy.autoWakeOnJoin) }
@@ -354,6 +356,43 @@ fun PerformanceScreen(
                 },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Salvar Regras de Automação") }
+        }
+
+        SectionCard(title = "Motor Posix Estilo Termux & Escudo Android 12–16") {
+            Text(
+                "Tecnologias integradas em clean-room (MIT) inspiradas no Termux sem precisar abrir o Termux manualmente:",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text("• Standby Unificado: Lobby + Proxy rodando juntos em 1 único processo Go (reduz RAM e evita o Phantom Process Killer).", style = MaterialTheme.typography.bodySmall)
+            Text("• Ambiente POSIX embutido: HOME, TMPDIR, PREFIX, SSL_CERT_DIR, blindagem SIGHUP/SIGPIPE e Terminal na aba Console.", style = MaterialTheme.typography.bodySmall)
+            Text("• Travas de Rede: WakeLock + WifiLock Low-Latency + MulticastLock (UDP 7551 LAN sempre ativo).", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "App Termux externo: ${if (isTermuxInstalled) "Instalado (ponte RUN_COMMAND habilitada)" else "Não instalado (usando motor POSIX embutido do MineHost)"}",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isTermuxInstalled) EmeraldPrimary else SkyAccent
+            )
+            if (isTermuxInstalled) {
+                CompactOutlinedButton(onClick = onOpenTermux, modifier = Modifier.fillMaxWidth()) {
+                    Text("Abrir Termux Externo", maxLines = 1, softWrap = false)
+                }
+            }
+            Text(
+                "Dica para Android 14/15/16 (Xiaomi/HyperOS/Pixel): em Opções do Desenvolvedor, ative 'Desativar restrições de processos filhos' (o mesmo ajuste recomendado pelo Termux para não fechar o servidor em segundo plano).",
+                style = MaterialTheme.typography.bodySmall,
+                color = AmberWarn
+            )
+            OutlinedButton(
+                onClick = {
+                    val devIntent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                    val fallbackIntent = Intent(Settings.ACTION_SETTINGS)
+                    runCatching { context.startActivity(devIntent) }
+                        .onFailure { runCatching { context.startActivity(fallbackIntent) } }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Abrir Opções do Desenvolvedor (Android 14–16)")
+            }
         }
 
         SectionCard(title = "Proteção contra Encerramento (LG K40S / OEMs)") {

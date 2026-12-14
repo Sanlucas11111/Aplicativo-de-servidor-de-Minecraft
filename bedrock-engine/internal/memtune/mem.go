@@ -31,6 +31,9 @@ func ApplyFromEnv(defaultLimitMB int) int {
 			limitMB = parsed
 		}
 	}
+	if os.Getenv("MINEHOST_IN_STANDBY") == "1" && limitMB < 128 {
+		limitMB = 128
+	}
 	debug.SetMemoryLimit(int64(limitMB) * 1024 * 1024)
 	debug.SetGCPercent(75)
 	return limitMB
@@ -38,6 +41,9 @@ func ApplyFromEnv(defaultLimitMB int) int {
 
 // StartMetricsReporter emits periodic [MINEHOST_METRICS] lines read by the Android ProcessSupervisor.
 func StartMetricsReporter(ctx context.Context, role string, interval time.Duration, provider func() (players, maxPlayers int, target string)) {
+	if os.Getenv("MINEHOST_IN_STANDBY") == "1" && role != "standby" {
+		return
+	}
 	emitOnce := func() {
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)

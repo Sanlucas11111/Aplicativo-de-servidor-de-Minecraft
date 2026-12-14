@@ -34,6 +34,7 @@ import (
 	"minehost/bedrock-engine/internal/mcserver/worldgen"
 	"minehost/bedrock-engine/internal/netdns"
 	"minehost/bedrock-engine/internal/proxy"
+	"minehost/bedrock-engine/internal/standby"
 )
 
 func TestNaturalGeneratorDeterministicBySeed(t *testing.T) {
@@ -803,5 +804,122 @@ func TestResolveTransferTargetStripsNetherNetSchemeAndPath(t *testing.T) {
 		if h != tc.wantH || p != tc.wantP {
 			t.Fatalf("ResolveTransferTarget(%q) = %s:%d; want %s:%d", tc.dialed, h, p, tc.wantH, tc.wantP)
 		}
+	}
+}
+
+func TestStandbyUnifiedProcessRunsProxyAndLobby(t *testing.T) {
+	tmp := t.TempDir()
+	token := "standby-test-token-789"
+
+	proxyExtPort := freeDualPort(t)
+	lobbyPort := freeDualPort(t)
+	mainPort := freeDualPort(t)
+	lobbyWebRTCPort := freeUDPPort(t)
+	proxyCtrlPort := freeTCPPort(t)
+	lobbyCtrlPort := freeTCPPort(t)
+	orchPort := freeTCPPort(t)
+
+	proxyCtrlAddr := fmt.Sprintf("127.0.0.1:%d", proxyCtrlPort)
+	lobbyCtrlAddr := fmt.Sprintf("127.0.0.1:%d", lobbyCtrlPort)
+	proxyAddr := fmt.Sprintf("127.0.0.1:%d", proxyExtPort)
+	proxyURL := fmt.Sprintf("http://127.0.0.1:%d", proxyExtPort)
+	lobbyAddr := fmt.Sprintf("127.0.0.1:%d", lobbyPort)
+	mainAddr := fmt.Sprintf("127.0.0.1:%d", mainPort)
+	idKeyPath := filepath.Join(tmp, "standby_id.pem")
+
+	var wakeTriggered atomic.Bool
+	wakeCh := make(chan struct{}, 1)
+	orchMux := http.NewServeMux()
+	orchMux.HandleFunc("/api/v1/wake", func(w http.ResponseWriter, r *http.Request) {
+		if !ipc.Authorize(r, token) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if wakeTriggered.CompareAndSwap(false, true) {
+			close(wakeCh)
+		}
+		ipc.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+	orchLn, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", orchPort))
+	if err != nil {
+		t.Fatalf("listen mock orchestrator: %v", err)
+	}
+	orchSrv := &http.Server{Handler: orchMux}
+	go func() { _ = orchSrv.Serve(orchLn) }()
+	defer orchSrv.Close()
+
+	lobbyCfgPath := filepath.Join(tmp, "standby_lobby.json")
+	writeJSON(t, lobbyCfgPath, lobby.Config{
+		ServerName:           "Lobby Standby Unificado",
+		ListenAddr:           lobbyAddr,
+		NetherNetAddr:        lobbyAddr,
+		NetherNetUDPPort:     lobbyWebRTCPort,
+		IdentityKeyPath:      idKeyPath,
+		ControlAddr:          lobbyCtrlAddr,
+		IPCToken:             token,
+		XboxAuth:             false,
+		MaxPlayers:           8,
+		FallbackTransferHost: "127.0.0.1",
+		FallbackTransferPort: proxyExtPort,
+		WelcomeTitle:         "Bem-vindo!",
+		WelcomeSubtitle:      "Lobby Unificado",
+		InitialBossBarText:   "Carregando...",
+		ShowBossBar:          true,
+		WaitingMessages:      []string{"Iniciando mundo..."},
+	})
+
+	proxyCfgPath := filepath.Join(tmp, "standby_proxy.json")
+	writeJSON(t, proxyCfgPath, proxy.Config{
+		ListenHost:          "127.0.0.1",
+		ExternalPort:        proxyExtPort,
+		LobbyAddr:           lobbyAddr,
+		MainAddr:            mainAddr,
+		LobbyWebRTCAddr:     fmt.Sprintf("127.0.0.1:%d", lobbyWebRTCPort),
+		ControlAddr:         proxyCtrlAddr,
+		OrchestratorWakeURL: fmt.Sprintf("http://127.0.0.1:%d/api/v1/wake", orchPort),
+		IPCToken:            token,
+		InitialTarget:       "lobby",
+		EnableTCP:           true,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- standby.Run(ctx, lobbyCfgPath, proxyCfgPath)
+	}()
+	defer func() {
+		cancel()
+		<-doneCh
+	}()
+
+	waitForHTTP(t, "http://"+lobbyCtrlAddr+"/players", token)
+	waitForHTTP(t, "http://"+proxyCtrlAddr+"/status", token)
+
+	joinResp, err := http.Get(proxyURL + "/v1/join")
+	if err != nil {
+		t.Fatalf("GET /v1/join on unified standby failed: %v", err)
+	}
+	_ = joinResp.Body.Close()
+	if joinResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK from /v1/join, got %d", joinResp.StatusCode)
+	}
+
+	dialer := minecraft.Dialer{
+		ErrorLog:             nil,
+		DownloadResourcePack: func(_ uuid.UUID, _ string, _, _ int) bool { return false },
+	}
+	conn, err := dialer.Dial("raknet", proxyAddr)
+	if err != nil {
+		t.Fatalf("dial unified standby proxy->lobby failed: %v", err)
+	}
+	defer conn.Close()
+	if err := conn.DoSpawn(); err != nil {
+		t.Fatalf("spawn in unified standby lobby failed: %v", err)
+	}
+
+	select {
+	case <-wakeCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for unified standby wake signal")
 	}
 }

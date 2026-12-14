@@ -2,7 +2,7 @@
 
 Aplicativo Android independente (APK nativo, **sem root e sem Termux**) que transforma o seu celular em uma hospedagem para **Minecraft Bedrock Edition**, com sistema integrado de **Dois Servidores + Smart Proxy (NetherNet 1.26 + RakNet + LAN 7551)**, seletor de versões (`1.26.70` até `1.21.40`), **Porta Fixa travada**, **Modo Conexão Rápida estilo BoraGG**, recursos inspirados no **Aternos**, gerenciador de mundos, tutoriais dentro do app e **Painel Local para Windows PC** (`Rodar-MineHost-No-PC.bat`).
 
-## Destaques Técnicos (v1.4.0)
+## Destaques Técnicos (v1.5.0)
 
 - **Compatibilidade Real com Minecraft Bedrock 1.26.70 (NetherNet + RakNet + LAN UDP `7551`):** o Smart Proxy agora responde em **uma única porta fixa (`19132` UDP+TCP)** a clientes modernos **NetherNet (`GET/POST /v1/join` + WebRTC ICE/DTLS multiplexado)** e clientes **RakNet UDP**, além de retransmitir descoberta LAN na porta **UDP `7551`** para aparecer automaticamente na aba **Amigos / Mundos** no mesmo Wi-Fi.
 - **Modo Conexão Rápida (Estilo BoraGG — Sem Abrir Porta no Roteador):** ative com 1 clique no Painel PC (`playit-windows-x86_64-signed.exe` baixado sob demanda) ou no App Android (Playit 64-bit / FRP nativo 32-bit no LG K40S), com convite pronto para WhatsApp e botão **Abrir Direto no Minecraft** (`minecraft://?addExternalServer=...`).
@@ -20,7 +20,7 @@ Aplicativo Android independente (APK nativo, **sem root e sem Termux**) que tran
 ## Downloads Prontos
 
 **1. APK Android (LG K40S e outros celulares Android):**
-- **APK Android (v1.4.0):** [**Baixar MineHost-Bedrock-LG-K40S-release.apk (v1.4.0)**](https://github.com/Sanlucas11111/Aplicativo-de-servidor-de-Minecraft/raw/main/dist/MineHost-Bedrock-LG-K40S-release.apk)
+- **APK Android (v1.5.0):** [**Baixar MineHost-Bedrock-LG-K40S-release.apk (v1.5.0)**](https://github.com/Sanlucas11111/Aplicativo-de-servidor-de-Minecraft/raw/main/dist/MineHost-Bedrock-LG-K40S-release.apk)
 
 **2. Rodar no Windows PC primeiro (para criar/testar mundos e passar pro celular):**
 - Baixe ou clone o repositório, clique duas vezes em [`Rodar-MineHost-No-PC.bat`](Rodar-MineHost-No-PC.bat) (ele extrai automaticamente [`dist/minehost-pc-windows-amd64.zip`](dist/minehost-pc-windows-amd64.zip)) e o painel abre em `http://127.0.0.1:8088`.

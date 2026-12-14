@@ -8,21 +8,40 @@ import (
 
 	"minehost/bedrock-engine/internal/lobby"
 	"minehost/bedrock-engine/internal/mcserver"
+	"minehost/bedrock-engine/internal/memtune"
 	"minehost/bedrock-engine/internal/netdns"
 	"minehost/bedrock-engine/internal/pcpanel"
 	"minehost/bedrock-engine/internal/proxy"
+	"minehost/bedrock-engine/internal/standby"
 )
 
 func main() {
+	memtune.ConfigurePosixSignals()
 	netdns.ConfigureAndroidDNS()
 
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: minehost-engine <proxy|lobby|server|init-world|panel> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: minehost-engine <proxy|lobby|standby|server|init-world|panel> [flags]")
 		os.Exit(2)
 	}
 
 	mode := os.Args[1]
 	ctx := context.Background()
+
+	if mode == "standby" {
+		fs := flag.NewFlagSet("standby", flag.ExitOnError)
+		lobbyCfg := fs.String("lobby-config", "", "path to lobby JSON config file")
+		proxyCfg := fs.String("proxy-config", "", "path to proxy JSON config file")
+		_ = fs.Parse(os.Args[2:])
+		if *lobbyCfg == "" || *proxyCfg == "" {
+			fmt.Fprintln(os.Stderr, "missing --lobby-config or --proxy-config")
+			os.Exit(2)
+		}
+		if err := standby.Run(ctx, *lobbyCfg, *proxyCfg); err != nil {
+			fmt.Fprintf(os.Stderr, "[MINEHOST_FATAL] %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	if mode == "panel" {
 		fs := flag.NewFlagSet("panel", flag.ExitOnError)
